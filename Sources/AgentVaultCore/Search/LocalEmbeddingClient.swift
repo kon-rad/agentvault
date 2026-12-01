@@ -1,0 +1,93 @@
+import Foundation
+import Accelerate
+
+public struct EmbeddingConfig: Sendable {
+    public var endpointURL: URL
+    public var model: String
+    public var isOpenAICompatible: Bool
+
+    public init(
+        endpointURL: URL = URL(string: "http://127.0.0.1:11434/api/embed")!,
+        model: String = "nomic-embed-text",
+        isOpenAICompatible: Bool = false
+    ) {
+        self.endpointURL = endpointURL
+        self.model = model
+        self.isOpenAICompatible = isOpenAICompatible
+    }
+}
+
+public protocol EmbeddingProvider: Sendable {
+    var modelName: String { get }
+    func embed(texts: [String]) async throws -> [[Float]]
+}
+
+public final class LocalEmbeddingClient: EmbeddingProvider, Sendable {
+    public let config: EmbeddingConfig
+    public var modelName: String { config.model }
+
+    public init(config: EmbeddingConfig = EmbeddingConfig()) {
+        self.config = config
+    }
+
+    public func embed(texts: [String]) async throws -> [[Float]] {
+        guard !texts.isEmpty else { return [] }
+        var request = URLRequest(url: config.endpointURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let payload: [String: Any] = ["model": config.model, "input": texts]
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "AgentVault.Embedding", code: 1, userInfo: [NSLocalizedDescriptionKey: "Embedding server returned non-2xx"])
+        }
+
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NSError(domain: "AgentVault.Embedding", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid JSON from embedding server"])
+        }
+
+        if let embeddings = json["embeddings"] as? [[Double]] {
+            return embeddings.map { Self.l2Normalize($0.map(Float.init)) }
+        } else if let dataArr = json["data"] as? [[String: Any]] {
+            let sorted = dataArr.sorted { ($0["index"] as? Int ?? 0) < ($1["index"] as? Int ?? 0) }
+            return sorted.compactMap { item in
+                (item["embedding"] as? [Double]).map { Self.l2Normalize($0.map(Float.init)) }
+            }
+        }
+        throw NSError(domain: "AgentVault.Embedding", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unrecognized embedding response"])
+    }
+
+    public static func l2Normalize(_ vec: [Float]) -> [Float] {
+        var normSq: Float = 0
+        vDSP_dotpr(vec, 1, vec, 1, &normSq, vDSP_Length(vec.count))
+        let norm = sqrt(normSq)
+        guard norm > 1e-8 else { return vec }
+        var out = [Float](repeating: 0, count: vec.count)
+        var divisor = norm
+        vDSP_vsdiv(vec, 1, &divisor, &out, 1, vDSP_Length(vec.count))
+        return out
+    }
+
+    public static func packFloat16(_ vec: [Float]) -> Data {
+        var f16 = vec.map { Float16($0) }
+        return Data(bytes: &f16, count: f16.count * MemoryLayout<Float16>.size)
+    }
+
+    public static func unpackFloat16(_ data: Data) -> [Float] {
+        let count = data.count / MemoryLayout<Float16>.size
+        return data.withUnsafeBytes { raw in
+            let ptr = raw.bindMemory(to: Float16.self)
+            return (0..<count).map { Float(ptr[$0]) }
+        }
+    }
+
+    public static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
+        guard a.count == b.count, !a.isEmpty else { return 0 }
+        var dot: Float = 0
+        vDSP_dotpr(a, 1, b, 1, &dot, vDSP_Length(a.count))
+        return dot
+    }
+}

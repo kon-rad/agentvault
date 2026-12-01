@@ -1,0 +1,190 @@
+import Foundation
+import GRDB
+
+public final class VaultDatabase: Sendable {
+    public let dbPool: DatabasePool
+    public let path: String
+
+    public static func defaultDirectoryURL() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return appSupport.appendingPathComponent("AgentVault", isDirectory: true)
+    }
+
+    public static func defaultDatabasePath() -> String {
+        defaultDirectoryURL().appendingPathComponent("vault.sqlite").path
+    }
+
+    public init(path: String = VaultDatabase.defaultDatabasePath()) throws {
+        self.path = path
+        let url = URL(fileURLWithPath: path)
+        let dir = url.deletingLastPathComponent()
+
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
+            .posixPermissions: 0o700
+        ])
+
+        var config = Configuration()
+        config.prepareDatabase { db in
+            try db.execute(sql: "PRAGMA journal_mode = WAL")
+            try db.execute(sql: "PRAGMA synchronous = NORMAL")
+            try db.execute(sql: "PRAGMA foreign_keys = ON")
+            try db.execute(sql: "PRAGMA busy_timeout = 5000")
+        }
+
+        self.dbPool = try DatabasePool(path: path, configuration: config)
+        try Self.migrator().migrate(dbPool)
+
+        // Secure file permissions (0600) and exclude from Time Machine
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        var mutableURL = url
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? mutableURL.setResourceValues(resourceValues)
+    }
+
+    public static func inMemory() throws -> VaultDatabase {
+        let tempPath = NSTemporaryDirectory() + "agentvault-test-\(UUID().uuidString).sqlite"
+        return try VaultDatabase(path: tempPath)
+    }
+
+    public static func migrator() -> DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+
+        migrator.registerMigration("v1_core_schema") { db in
+            try db.execute(sql: """
+            CREATE TABLE sources (
+              id INTEGER PRIMARY KEY,
+              harness TEXT NOT NULL,
+              path TEXT NOT NULL UNIQUE,
+              fingerprint TEXT NOT NULL,
+              cursor TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'ok',
+              last_error TEXT,
+              last_ingested_at INTEGER
+            );
+
+            CREATE TABLE sessions (
+              key TEXT PRIMARY KEY,
+              harness TEXT NOT NULL,
+              machine TEXT NOT NULL,
+              native_id TEXT NOT NULL,
+              source_id INTEGER REFERENCES sources(id),
+              parent_key TEXT,
+              parent_kind TEXT,
+              profile TEXT,
+              title TEXT,
+              first_prompt TEXT,
+              cwd TEXT,
+              project_root TEXT,
+              git_branch TEXT,
+              model TEXT,
+              harness_version TEXT,
+              started_at INTEGER NOT NULL,
+              ended_at INTEGER,
+              event_count INTEGER DEFAULT 0,
+              tool_call_count INTEGER DEFAULT 0,
+              tool_error_count INTEGER DEFAULT 0,
+              input_tokens INTEGER DEFAULT 0,
+              output_tokens INTEGER DEFAULT 0,
+              cache_read_tokens INTEGER DEFAULT 0,
+              cache_write_tokens INTEGER DEFAULT 0,
+              reasoning_tokens INTEGER DEFAULT 0,
+              cost_reported_usd REAL,
+              meta_json TEXT
+            ) WITHOUT ROWID;
+
+            CREATE INDEX sessions_started_at ON sessions(started_at DESC);
+            CREATE INDEX sessions_harness ON sessions(harness);
+
+            CREATE TABLE events (
+              id INTEGER PRIMARY KEY,
+              key TEXT NOT NULL UNIQUE,
+              session_key TEXT NOT NULL REFERENCES sessions(key) ON DELETE CASCADE,
+              parent_key TEXT,
+              seq INTEGER NOT NULL,
+              ts INTEGER NOT NULL,
+              kind TEXT NOT NULL,
+              model TEXT,
+              text TEXT,
+              body_z BLOB,
+              tool_name TEXT,
+              call_id TEXT,
+              is_error INTEGER,
+              on_active_branch INTEGER DEFAULT 1,
+              active INTEGER DEFAULT 1,
+              redactions INTEGER DEFAULT 0,
+              raw_json TEXT,
+              native_type TEXT
+            );
+            CREATE INDEX events_session ON events(session_key, seq);
+            CREATE INDEX events_tool ON events(tool_name) WHERE tool_name IS NOT NULL;
+
+            CREATE TABLE event_embeddings (
+              id INTEGER PRIMARY KEY,
+              event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+              session_key TEXT NOT NULL REFERENCES sessions(key) ON DELETE CASCADE,
+              chunk_index INTEGER NOT NULL,
+              content_hash TEXT NOT NULL,
+              model TEXT NOT NULL,
+              dims INTEGER NOT NULL,
+              vector BLOB NOT NULL,
+              created_at INTEGER NOT NULL,
+              UNIQUE(event_id, chunk_index, model)
+            );
+            CREATE INDEX event_embeddings_session ON event_embeddings(session_key);
+
+            CREATE TABLE usage (
+              key TEXT PRIMARY KEY,
+              session_key TEXT NOT NULL,
+              ts INTEGER NOT NULL,
+              model TEXT,
+              input_tokens INTEGER DEFAULT 0,
+              output_tokens INTEGER DEFAULT 0,
+              cache_read_tokens INTEGER DEFAULT 0,
+              cache_write_tokens INTEGER DEFAULT 0,
+              reasoning_tokens INTEGER DEFAULT 0
+            ) WITHOUT ROWID;
+
+            CREATE TABLE limit_snapshots (
+              observed_at INTEGER NOT NULL,
+              window TEXT NOT NULL,
+              window_minutes INTEGER,
+              used_percent REAL,
+              resets_at INTEGER,
+              plan_type TEXT,
+              PRIMARY KEY(window, observed_at)
+            ) WITHOUT ROWID;
+
+            CREATE TABLE ingest_issues (
+              harness TEXT NOT NULL,
+              harness_version TEXT NOT NULL DEFAULT '',
+              kind TEXT NOT NULL,
+              native_type TEXT NOT NULL DEFAULT '',
+              count INTEGER DEFAULT 1,
+              last_seen INTEGER,
+              PRIMARY KEY(harness, harness_version, kind, native_type)
+            ) WITHOUT ROWID;
+
+            CREATE VIRTUAL TABLE events_fts USING fts5(
+              text,
+              content='events',
+              content_rowid='id',
+              tokenize='porter unicode61'
+            );
+
+            CREATE TRIGGER events_ai AFTER INSERT ON events BEGIN
+              INSERT INTO events_fts(rowid, text) VALUES (new.id, COALESCE(new.text, ''));
+            END;
+            CREATE TRIGGER events_ad AFTER DELETE ON events BEGIN
+              INSERT INTO events_fts(events_fts, rowid, text) VALUES ('delete', old.id, COALESCE(old.text, ''));
+            END;
+            CREATE TRIGGER events_au AFTER UPDATE ON events BEGIN
+              INSERT INTO events_fts(events_fts, rowid, text) VALUES ('delete', old.id, COALESCE(old.text, ''));
+              INSERT INTO events_fts(rowid, text) VALUES (new.id, COALESCE(new.text, ''));
+            END;
+            """)
+        }
+
+        return migrator
+    }
+}
