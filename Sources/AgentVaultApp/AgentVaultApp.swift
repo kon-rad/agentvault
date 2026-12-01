@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import AgentVaultCore
 import GRDB
 
@@ -47,7 +48,10 @@ final class AppState: ObservableObject {
 
     func syncNow() async {
         isSyncing = true
-        _ = try? await syncEngine.sync(rebuild: false, embed: true)
+        let engine = self.syncEngine
+        _ = try? await Task.detached(priority: .userInitiated) {
+            try await engine.sync(rebuild: false, embed: true)
+        }.value
         loadSessions()
         isSyncing = false
     }
@@ -70,6 +74,16 @@ final class AppState: ObservableObject {
 @main
 struct AgentVaultApp: App {
     @StateObject private var state = AppState()
+
+    init() {
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "png")
+            ?? (FileManager.default.currentDirectoryPath as NSString).appendingPathComponent("Resources/AppIcon.png")
+        if let img = NSImage(contentsOfFile: iconPath) {
+            NSApplication.shared.applicationIconImage = img
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
