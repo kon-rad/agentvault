@@ -1,6 +1,13 @@
 import Foundation
 import GRDB
 
+public struct SyncProgress: Sendable {
+    public let current: Int
+    public let total: Int
+    public let harness: String
+    public let fileName: String
+}
+
 public struct SyncSummary: Sendable {
     public var sourcesScanned: Int = 0
     public var sessionsUpserted: Int = 0
@@ -40,22 +47,22 @@ public final class SyncEngine: Sendable {
     public func sync(
         rebuild: Bool = false,
         embed: Bool = true,
-        onProgress: (@Sendable (String) -> Void)? = nil
+        onProgress: (@Sendable (SyncProgress) -> Void)? = nil
     ) async throws -> SyncSummary {
         var summary = SyncSummary()
         let now = Int64(Date().timeIntervalSince1970)
 
-        for adapter in adapters {
-            let discovered = adapter.discover()
-            let total = discovered.count
-            if total == 0 {
-                onProgress?("[\(adapter.harness.rawValue)] 0 sources")
-                continue
-            }
-            for (idx, src) in discovered.enumerated() {
-                let name = URL(fileURLWithPath: src.path).lastPathComponent
-                onProgress?("[\(adapter.harness.rawValue)] \(idx + 1)/\(total) \(name)")
-                summary.sourcesScanned += 1
+        let allDiscovered: [(adapter: any SourceAdapter, source: DiscoveredSource)] = adapters.flatMap { adapter in
+            adapter.discover().map { (adapter, $0) }
+        }
+        let total = allDiscovered.count
+
+        for (idx, item) in allDiscovered.enumerated() {
+            let adapter = item.adapter
+            let src = item.source
+            let name = URL(fileURLWithPath: src.path).lastPathComponent
+            onProgress?(SyncProgress(current: idx + 1, total: total, harness: adapter.harness.rawValue, fileName: name))
+            summary.sourcesScanned += 1
                 let existingSource = try await db.dbPool.read { db in
                     try SourceRecord.filter(Column("path") == src.path).fetchOne(db)
                 }
@@ -118,7 +125,6 @@ public final class SyncEngine: Sendable {
                 }
                 summary.sessionsUpserted += sessionsAdded
                 summary.eventsInserted += eventsAdded
-            }
         }
 
         if embed {

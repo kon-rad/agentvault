@@ -30,9 +30,15 @@ extension AgentVaultCLI {
         func run() async throws {
             let db = try VaultDatabase()
             let engine = SyncEngine(db: db)
-            let summary = try await engine.sync(rebuild: rebuild, embed: !noEmbed) { msg in
-                if !json {
-                    print("\r\(msg)          ", terminator: "")
+            let summary = try await engine.sync(rebuild: rebuild, embed: !noEmbed) { p in
+                if !json && p.total > 0 {
+                    let width = 28
+                    let ratio = Double(p.current) / Double(p.total)
+                    let filled = Int((ratio * Double(width)).rounded(.down))
+                    let bar = String(repeating: "█", count: filled) + String(repeating: "░", count: max(0, width - filled))
+                    let pct = Int((ratio * 100).rounded(.down))
+                    let shortName = p.fileName.count > 28 ? String(p.fileName.prefix(25)) + "..." : p.fileName
+                    print("\r\u{1B}[K[\(bar)] \(String(format: "%3d", pct))% (\(p.current)/\(p.total)) [\(p.harness)] \(shortName)", terminator: "")
                     fflush(stdout)
                 }
             }
