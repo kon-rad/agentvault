@@ -37,13 +37,25 @@ public final class SyncEngine: Sendable {
         self.machineId = machineId
     }
 
-    public func sync(rebuild: Bool = false, embed: Bool = true) async throws -> SyncSummary {
+    public func sync(
+        rebuild: Bool = false,
+        embed: Bool = true,
+        onProgress: (@Sendable (String) -> Void)? = nil
+    ) async throws -> SyncSummary {
         var summary = SyncSummary()
         let now = Int64(Date().timeIntervalSince1970)
 
         for adapter in adapters {
             let discovered = adapter.discover()
-            for src in discovered {
+            let total = discovered.count
+            if total == 0 {
+                onProgress?("[\(adapter.harness.rawValue)] 0 sources")
+                continue
+            }
+            for (idx, src) in discovered.enumerated() {
+                if idx == 0 || (idx + 1) % 25 == 0 || idx + 1 == total {
+                    onProgress?("[\(adapter.harness.rawValue)] \(idx + 1)/\(total)")
+                }
                 summary.sourcesScanned += 1
                 let existingSource = try await db.dbPool.read { db in
                     try SourceRecord.filter(Column("path") == src.path).fetchOne(db)

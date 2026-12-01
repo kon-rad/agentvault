@@ -30,7 +30,13 @@ extension AgentVaultCLI {
         func run() async throws {
             let db = try VaultDatabase()
             let engine = SyncEngine(db: db)
-            let summary = try await engine.sync(rebuild: rebuild, embed: !noEmbed)
+            let summary = try await engine.sync(rebuild: rebuild, embed: !noEmbed) { msg in
+                if !json {
+                    print("\r\(msg)          ", terminator: "")
+                    fflush(stdout)
+                }
+            }
+            if !json { print("") }
             if json {
                 let out: [String: Any] = [
                     "schema": "av/1",
@@ -50,24 +56,26 @@ extension AgentVaultCLI {
 
     struct Embed: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "Backfill embeddings for eligible prose")
-        @Option(help: "Embedding model name") var model = "nomic-embed-text"
+        @Option(help: "Embedding model name (defaults to config.yaml)") var model: String?
         @Flag(help: "Output JSON") var json = false
 
         func run() async throws {
             let db = try VaultDatabase()
-            let client = LocalEmbeddingClient(config: EmbeddingConfig(model: model))
+            var cfg = VaultConfig.load().embeddingConfig
+            if let model { cfg.model = model }
+            let client = LocalEmbeddingClient(config: cfg)
             let engine = SyncEngine(db: db, embedder: client)
             let res = try await engine.embedPending()
             if json {
                 printJSON([
                     "schema": "av/1",
-                    "model": model,
+                    "model": cfg.model,
                     "embedded": res.embedded,
                     "skipped_junk": res.skippedJunk,
                     "offline": res.offline
                 ])
             } else {
-                print("Embedded \(res.embedded) chunks (\(res.skippedJunk) junk skipped)\(res.offline ? " [server offline]" : "").")
+                print("Embedded \(res.embedded) chunks using \(cfg.model) (\(res.skippedJunk) junk skipped)\(res.offline ? " [server offline]" : "").")
             }
         }
     }

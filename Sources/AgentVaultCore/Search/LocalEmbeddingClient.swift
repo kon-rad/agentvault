@@ -26,7 +26,7 @@ public final class LocalEmbeddingClient: EmbeddingProvider, Sendable {
     public let config: EmbeddingConfig
     public var modelName: String { config.model }
 
-    public init(config: EmbeddingConfig = EmbeddingConfig()) {
+    public init(config: EmbeddingConfig = VaultConfig.load().embeddingConfig) {
         self.config = config
     }
 
