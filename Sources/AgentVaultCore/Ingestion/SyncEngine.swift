@@ -53,9 +53,8 @@ public final class SyncEngine: Sendable {
                 continue
             }
             for (idx, src) in discovered.enumerated() {
-                if idx == 0 || (idx + 1) % 25 == 0 || idx + 1 == total {
-                    onProgress?("[\(adapter.harness.rawValue)] \(idx + 1)/\(total)")
-                }
+                let name = URL(fileURLWithPath: src.path).lastPathComponent
+                onProgress?("[\(adapter.harness.rawValue)] \(idx + 1)/\(total) \(name)")
                 summary.sourcesScanned += 1
                 let existingSource = try await db.dbPool.read { db in
                     try SourceRecord.filter(Column("path") == src.path).fetchOne(db)
