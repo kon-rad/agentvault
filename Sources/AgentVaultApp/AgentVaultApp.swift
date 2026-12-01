@@ -31,7 +31,15 @@ final class AppState: ObservableObject {
         self.syncEngine = SyncEngine(db: database)
         self.searchEngine = HybridSearchEngine(db: database)
         loadSessions()
-        Task { await syncNow() }
+        Task {
+            await syncNow()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                if !isSyncing {
+                    await syncNow()
+                }
+            }
+        }
     }
 
     func loadSessions() {
