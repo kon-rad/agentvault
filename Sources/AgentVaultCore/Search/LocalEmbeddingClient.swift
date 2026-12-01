@@ -1,19 +1,22 @@
 import Foundation
 import Accelerate
 
-public struct EmbeddingConfig: Sendable {
+public struct EmbeddingConfig: Sendable, Equatable {
     public var endpointURL: URL
     public var model: String
     public var isOpenAICompatible: Bool
+    public var apiKey: String?
 
     public init(
         endpointURL: URL = URL(string: "http://127.0.0.1:11434/api/embed")!,
         model: String = "nomic-embed-text",
-        isOpenAICompatible: Bool = false
+        isOpenAICompatible: Bool = false,
+        apiKey: String? = nil
     ) {
         self.endpointURL = endpointURL
         self.model = model
         self.isOpenAICompatible = isOpenAICompatible
+        self.apiKey = apiKey
     }
 }
 
@@ -36,13 +39,22 @@ public final class LocalEmbeddingClient: EmbeddingProvider, Sendable {
         request.httpMethod = "POST"
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let key = config.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
 
         let payload: [String: Any] = ["model": config.model, "input": texts]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "AgentVault.Embedding", code: 1, userInfo: [NSLocalizedDescriptionKey: "Embedding server returned non-2xx"])
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let bodySnippet = String(data: data.prefix(200), encoding: .utf8) ?? ""
+            throw NSError(
+                domain: "AgentVault.Embedding",
+                code: status,
+                userInfo: [NSLocalizedDescriptionKey: "Embedding server returned HTTP \(status)\(bodySnippet.isEmpty ? "" : ": \(bodySnippet)")"]
+            )
         }
 
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
