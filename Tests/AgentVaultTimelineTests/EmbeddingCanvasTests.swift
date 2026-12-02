@@ -23,12 +23,12 @@ final class EmbeddingCanvasTests: XCTestCase {
     func testPointOutsideHitSlopCanOccludeAnInsideCandidate() {
         var grid = EmbeddingPickGrid()
         let points = [
-            EmbeddingCanvasPoint(id: 1, position: SIMD3(0.14, 0, 0.5), harness: "codex"),
-            EmbeddingCanvasPoint(id: 2, position: SIMD3(0.18, 0, 0.2), harness: "codex"),
+            EmbeddingCanvasPoint(id: 1, position: SIMD3(7.0 / 64, 0, 0.5), harness: "codex"),
+            EmbeddingCanvasPoint(id: 2, position: SIMD3(9.0 / 64, 0, 0.2), harness: "codex"),
         ]
-        grid.rebuild(points: points, matrix: matrix_identity_float4x4, size: CGSize(width: 100, height: 100))
-        XCTAssertEqual(grid.pick(at: CGPoint(x: 50, y: 50)), [])
-        XCTAssertEqual(grid.pick(at: CGPoint(x: 51, y: 50)), [2])
+        grid.rebuild(points: points, matrix: matrix_identity_float4x4, size: CGSize(width: 128, height: 128))
+        XCTAssertEqual(grid.pick(at: CGPoint(x: 64, y: 64)), [])
+        XCTAssertEqual(grid.pick(at: CGPoint(x: 65, y: 64)), [2])
     }
 
     @MainActor
