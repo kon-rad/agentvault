@@ -4,6 +4,24 @@ import XCTest
 @testable import AgentVaultTimeline
 
 final class PassageMapTests: XCTestCase {
+    func testInvalidToolVectorStillBelongsToAnIndexedSession() throws {
+        let db = try VaultDatabase.inMemory()
+        try db.dbPool.write { sql in
+            try sql.execute(sql: """
+                INSERT INTO sessions(key,harness,machine,native_id,started_at) VALUES ('s','hermes','test','s',0);
+                INSERT INTO events(id,key,session_key,seq,ts,kind,text) VALUES (1,'t','s',1,1,'tool_call','call');
+                INSERT INTO event_embeddings(event_id,session_key,chunk_index,content_hash,model,dims,vector,created_at)
+                VALUES (1,'s',0,'hash','model',2,X'00',0);
+                """)
+        }
+        let snapshot = try EmbeddingSpaceStore(db: db).overview()
+        let map = PassageMap(snapshot)
+        XCTAssertTrue(snapshot.hasToolRows)
+        XCTAssertEqual(map.unembeddedSessions, 0)
+        XCTAssertEqual(map.invalidCount, 1)
+        XCTAssertEqual(map.all.sessionCount, 0)
+    }
+
     func testToolToggleReusesCoordinatesAndReportsVisibleCounts() throws {
         let db = try VaultDatabase.inMemory()
         try db.dbPool.write { sql in

@@ -25,6 +25,8 @@ public struct EmbeddingSpacePoint: Identifiable, Sendable {
 public struct EmbeddingSpaceOverview: Sendable {
     public let points: [EmbeddingSpacePoint]
     public let totalSessions: Int
+    public let unembeddedSessions: Int
+    public let hasToolRows: Bool
     public let invalidCount: Int
     public let groupErrors: [EmbeddingSpaceGroup: String]
 }
@@ -135,6 +137,8 @@ public struct EmbeddingSpaceStore: Sendable {
         return try snapshot.read { sql in
             let totalSessions = try Int.fetchOne(sql, sql: "SELECT count(*) FROM sessions") ?? 0
             var points = [EmbeddingSpacePoint]()
+            var indexedSessions = Set<String>()
+            var hasToolRows = false
             var invalid = 0
             var strings = Set<String>()
             let page = try sql.makeStatement(sql: """
@@ -152,6 +156,9 @@ public struct EmbeddingSpaceStore: Sendable {
                     lastID = row["id"]
                     let model = strings.insert(row["model"]).memberAfterInsert
                     let group = EmbeddingSpaceGroup(model: model, dims: row["dims"])
+                    let session = indexedSessions.insert(row["session_key"]).memberAfterInsert
+                    let kind = strings.insert(row["kind"]).memberAfterInsert
+                    if kind == "tool_call" || kind == "tool_result" { hasToolRows = true }
                     if errors[group] != nil { continue }
                     guard let basis = bases[group],
                           let vector = FrozenPCABasis.normalized(row["vector"], dims: group.dims) else {
@@ -161,14 +168,14 @@ public struct EmbeddingSpaceStore: Sendable {
                     points.append(EmbeddingSpacePoint(
                         id: lastID, position: basis.origin + basis.transform.project(vector), group: group,
                         harness: strings.insert(row["harness"]).memberAfterInsert,
-                        kind: strings.insert(row["kind"]).memberAfterInsert,
-                        sessionKey: strings.insert(row["session_key"]).memberAfterInsert
+                        kind: kind, sessionKey: session
                     ))
                 }
                 if count < 512 { break }
             }
             return EmbeddingSpaceOverview(points: points, totalSessions: totalSessions,
-                                          invalidCount: invalid, groupErrors: errors)
+                                          unembeddedSessions: totalSessions - indexedSessions.count,
+                                          hasToolRows: hasToolRows, invalidCount: invalid, groupErrors: errors)
         }
     }
 

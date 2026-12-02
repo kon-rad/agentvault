@@ -35,9 +35,9 @@ struct PassageMap {
 
     init(_ overview: EmbeddingSpaceOverview) {
         all = VisiblePassages(overview.points)
-        withoutTools = overview.points.contains(where: \.isTool)
+        withoutTools = overview.hasToolRows
             ? VisiblePassages(overview.points.filter { !$0.isTool }) : nil
-        unembeddedSessions = max(0, overview.totalSessions - all.sessionCount)
+        unembeddedSessions = overview.unembeddedSessions
         invalidCount = overview.invalidCount
         groups = Set(overview.points.map(\.group)).sorted { ($0.model, $0.dims) < ($1.model, $1.dims) }
         errors = overview.groupErrors
@@ -112,7 +112,7 @@ public struct EmbeddingSpacePageView: View {
                             .font(.headline).textSelection(.enabled)
                         Text("\(visible.points.count.formatted()) passages in \(visible.sessionCount.formatted()) sessions")
                         if map.unembeddedSessions > 0 {
-                            Text("\(map.unembeddedSessions.formatted()) sessions without mapped passages")
+                            Text("\(map.unembeddedSessions.formatted()) sessions without vectors")
                                 .foregroundStyle(.secondary)
                         }
                     }.font(.caption)
