@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import GRDB
 
@@ -42,160 +41,260 @@ public struct EmbeddingSpaceDetail: Identifiable, Sendable {
     public let indexedText: String?
 }
 
+public struct EmbeddingSpaceNeighbor: Identifiable, Sendable {
+    public let id: Int64
+    public let score: Float
+    public let sessionKey: String
+    public let title: String
+    public let harness: String
+    public let indexedText: String?
+}
+
 public struct EmbeddingSpaceStore: Sendable {
     private let db: VaultDatabase
 
     public init(db: VaultDatabase) { self.db = db }
 
-    private struct PlacedBasis {
-        let transform: FrozenPCABasis
-        let origin: SIMD3<Float>
+    private struct Group {
+        let key: EmbeddingSpaceGroup
+        let id: Int64
+        let revision: Int64
+        let fittedRevision: Int64?
+        let validCount: Int
 
-        init(_ row: Row, dims: Int) throws {
-            transform = try FrozenPCABasis(encoded: row["transform"], dims: dims)
-            let slot: Int64 = row["origin_slot"]
-            guard slot >= 0 else { throw ProjectionFailure.invalidBasis }
-            // A centered unit vector has length <= 2, so a spacing of 5 leaves
-            // a gutter even when new outliers arrive on both sides.
-            origin = SIMD3(Float(slot) * 5, 0, 0)
+        init(_ row: Row) {
+            key = .init(model: row["model"], dims: row["dims"])
+            id = row["id"]
+            revision = row["revision"]
+            fittedRevision = row["fitted_revision"]
+            validCount = row["valid_count"]
         }
     }
 
-    private func savedRow(_ sql: Database, _ group: EmbeddingSpaceGroup) throws -> Row? {
-        try Row.fetchOne(sql, sql: """
-            SELECT transform, origin_slot FROM embedding_space_bases WHERE model=? AND dims=? AND version=1
-            """, arguments: [group.model, group.dims])
+    private enum GraphError: LocalizedError {
+        case damagedCache
+        var errorDescription: String? { "The saved passage graph is damaged. Rebuild this group to recover it." }
     }
 
-    private func fit(_ sql: Database, group: EmbeddingSpaceGroup) throws -> FrozenPCABasis? {
-        guard group.dims > 0 else { return nil }
-        let keys = try Row.fetchCursor(sql, sql: """
-            SELECT id, content_hash FROM event_embeddings WHERE model=? AND dims=?
-            """, arguments: [group.model, group.dims])
-        var ranked = [(rank: UInt64, id: Int64)]()
-        while let row = try keys.next() {
-            let id: Int64 = row["id"], hash: String = row["content_hash"]
-            let digest = SHA256.hash(data: Data("\(group.model)\0\(hash)\0\(id)".utf8))
-            let rank = digest.withUnsafeBytes { UInt64(bigEndian: $0.loadUnaligned(as: UInt64.self)) }
-            ranked.append((rank, id))
+    private struct Match {
+        let id: Int64
+        let score: Float
+
+        // v6 uses fixed-width little-endian pairs (Int64 embedding ID, Float32 cosine).
+        static func encode(_ neighbors: [CosineUMAP.Neighbor], ids: [Int64]) -> Data {
+            var data = Data(capacity: neighbors.count * 12)
+            for neighbor in neighbors {
+                withUnsafeBytes(of: ids[neighbor.index].littleEndian) { data.append(contentsOf: $0) }
+                withUnsafeBytes(of: neighbor.score.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+            }
+            return data
         }
-        ranked.sort { ($0.rank, $0.id) < ($1.rank, $1.id) }
-        let statement = try sql.makeStatement(sql: "SELECT vector FROM event_embeddings WHERE id=?")
-        var samples = [[Float]]()
-        for (_, id) in ranked {
-            try Task.checkCancellation()
-            guard let data = try Data.fetchOne(statement, arguments: [id]),
-                  let unit = FrozenPCABasis.normalized(data, dims: group.dims) else { continue }
-            samples.append(unit)
-            if samples.count == 4096 { break }
+
+        static func decode(_ data: Data) throws -> [Match] {
+            guard data.count.isMultiple(of: 12), data.count / 12 <= CosineUMAP.neighborCount else {
+                throw GraphError.damagedCache
+            }
+            return try data.withUnsafeBytes { bytes in
+                try stride(from: 0, to: bytes.count, by: 12).map { i in
+                    let id = Int64(littleEndian: bytes.loadUnaligned(fromByteOffset: i, as: Int64.self))
+                    let scoreBits = UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: i+8, as: UInt32.self))
+                    let score = Float(bitPattern: scoreBits)
+                    guard score.isFinite, abs(score) <= 1 else { throw GraphError.damagedCache }
+                    return Match(id: id, score: score)
+                }
+            }
         }
-        return samples.isEmpty ? nil : try FrozenPCABasis.fit(samples)
     }
 
-    /// Scoped rebuild keeps the group's origin and can only run following an explicit UI action.
     public func rebuild(group: EmbeddingSpaceGroup) throws {
-        let snapshot = try db.dbPool.makeSnapshot()
-        guard let basis = try snapshot.read({ try fit($0, group: group) }) else { return }
+        // The next overview refits and publishes atomically. Incrementing also
+        // prevents an already-running fit for the previous revision from winning.
         try db.dbPool.write { sql in
-            try sql.execute(sql: """
-                UPDATE embedding_space_bases SET transform=? WHERE model=? AND dims=? AND version=1
-                """, arguments: [basis.encoded, group.model, group.dims])
+            try sql.execute(sql: "UPDATE passage_graph_groups SET revision=revision+1 WHERE model=? AND dims=?",
+                            arguments: [group.model, group.dims])
         }
+    }
+
+    private func loadSaved(_ group: Group, from sql: Database) throws -> [Int64: SIMD3<Float>] {
+        var positions = [Int64: SIMD3<Float>]()
+        positions.reserveCapacity(group.validCount)
+        let rows = try Row.fetchCursor(sql, sql: """
+            SELECT embedding_id,x,y,z FROM passage_graph_points WHERE group_id=?
+            """, arguments: [group.id])
+        while let row = try rows.next() {
+            if positions.count.isMultiple(of: 512) { try Task.checkCancellation() }
+            let p = SIMD3<Float>(row["x"], row["y"], row["z"])
+            guard p.x.isFinite, p.y.isFinite, p.z.isFinite else { throw GraphError.damagedCache }
+            positions[row["embedding_id"]] = p
+        }
+        guard positions.count == group.validCount else { throw GraphError.damagedCache }
+        return positions
+    }
+
+    private func fit(_ group: Group, snapshot: DatabaseSnapshot) throws -> [Int64: SIMD3<Float>] {
+        let (ids, vectors) = try snapshot.read { sql in
+            var ids: [Int64] = [], vectors: [Float] = []
+            let rows = try Row.fetchCursor(sql, sql: """
+                SELECT id, vector FROM event_embeddings WHERE model=? AND dims=? ORDER BY id
+                """, arguments: [group.key.model, group.key.dims])
+            while let row = try rows.next() {
+                try Task.checkCancellation()
+                guard let unit = LocalEmbeddingClient.unitVector(row["vector"], dims: group.key.dims) else { continue }
+                ids.append(row["id"])
+                vectors.append(contentsOf: unit)
+            }
+            return (ids, vectors)
+        }
+        let fit = ids.isEmpty ? CosineUMAP.Result(neighbors: [], positions: [])
+            : try CosineUMAP.fit(unitVectors: vectors, dimensions: group.key.dims, ids: ids)
+        try db.dbPool.write { sql in
+            try Task.checkCancellation()
+            try sql.execute(sql: """
+                UPDATE passage_graph_groups SET fitted_revision=revision, valid_count=?
+                WHERE id=? AND revision=? AND fitted_revision IS NOT revision
+                """, arguments: [ids.count, group.id, group.revision])
+            // Another reader may have published this fit, or a writer may have
+            // committed newer data during fitting. Never publish stale edges.
+            guard sql.changesCount == 1 else { return }
+            try sql.execute(sql: "DELETE FROM passage_graph_points WHERE group_id=?", arguments: [group.id])
+            let insert = try sql.makeStatement(sql: """
+                INSERT OR REPLACE INTO passage_graph_points(embedding_id,group_id,x,y,z,neighbors)
+                VALUES(?,?,?,?,?,?)
+                """)
+            for (i,id) in ids.enumerated() {
+                if i.isMultiple(of: 512) { try Task.checkCancellation() }
+                let p = fit.positions[i]
+                try insert.execute(arguments: [id, group.id, p.x, p.y, p.z, Match.encode(fit.neighbors[i], ids: ids)])
+            }
+        }
+        return Dictionary(uniqueKeysWithValues: zip(ids, fit.positions))
     }
 
     public func overview() throws -> EmbeddingSpaceOverview {
-        // The long-lived reader sees one committed generation throughout. Fit outside
-        // the writer, then use the unique key to resolve a simultaneous first visit.
         let snapshot = try db.dbPool.makeSnapshot()
         let groups = try snapshot.read { sql in
-            try Row.fetchAll(sql, sql: "SELECT DISTINCT model, dims FROM event_embeddings ORDER BY model, dims")
-                .map { EmbeddingSpaceGroup(model: $0["model"], dims: $0["dims"]) }
+            try Row.fetchAll(sql, sql: "SELECT * FROM passage_graph_groups ORDER BY id").map(Group.init)
         }
-        var bases = [EmbeddingSpaceGroup: PlacedBasis]()
+        var positions = [Int64: SIMD3<Float>]()
         var errors = [EmbeddingSpaceGroup: String]()
         for group in groups {
             try Task.checkCancellation()
             do {
-                if let saved = try snapshot.read({ try savedRow($0, group).map { try PlacedBasis($0, dims: group.dims) } }) {
-                    bases[group] = saved
-                } else if let fitted = try snapshot.read({ try fit($0, group: group) }) {
-                    bases[group] = try db.dbPool.write { sql in
-                        try sql.execute(sql: """
-                            INSERT INTO embedding_space_bases(model, dims, version, transform, origin_slot)
-                            SELECT ?, ?, 1, ?, COALESCE(MAX(origin_slot)+1, 0) FROM embedding_space_bases WHERE true
-                            ON CONFLICT(model, dims, version) DO NOTHING
-                            """, arguments: [group.model, group.dims, fitted.encoded])
-                        guard let row = try savedRow(sql, group) else { throw ProjectionFailure.invalidBasis }
-                        return try PlacedBasis(row, dims: group.dims)
-                    }
-                }
-            } catch let failure as ProjectionFailure {
-                errors[group] = failure.localizedDescription
+                let local = group.fittedRevision == group.revision
+                    ? try snapshot.read { try loadSaved(group, from: $0) }
+                    : try fit(group, snapshot: snapshot)
+                let origin = SIMD3<Float>(Float(group.id - 1) * 3, 0, 0)
+                for (id, coordinate) in local { positions[id] = origin + coordinate }
+            } catch let error as GraphError {
+                errors[group.key] = error.localizedDescription
+            } catch let error as CosineUMAP.FitError {
+                errors[group.key] = error.localizedDescription
             }
         }
-
         return try snapshot.read { sql in
             let totalSessions = try Int.fetchOne(sql, sql: "SELECT count(*) FROM sessions") ?? 0
-            var points = [EmbeddingSpacePoint]()
-            var indexedSessions = Set<String>()
-            var hasToolRows = false
-            var invalid = 0
-            var strings = Set<String>()
-            let page = try sql.makeStatement(sql: """
-                SELECT b.id, b.vector, b.model, b.dims, b.session_key, s.harness, e.kind
+            let rows = try Row.fetchCursor(sql, sql: """
+                SELECT b.id,b.model,b.dims,b.session_key,s.harness,e.kind
                 FROM event_embeddings b JOIN sessions s ON s.key=b.session_key JOIN events e ON e.id=b.event_id
-                WHERE b.id > ? ORDER BY b.id LIMIT 512
+                ORDER BY b.id
                 """)
-            var lastID = Int64.min
-            while true {
+            var points = [EmbeddingSpacePoint]()
+            points.reserveCapacity(positions.count)
+            var sessions = Set<String>(), strings = Set<String>()
+            var hasTools = false, invalid = 0
+            while let row = try rows.next() {
                 try Task.checkCancellation()
-                let rows = try Row.fetchCursor(page, arguments: [lastID])
-                var count = 0
-                while let row = try rows.next() {
-                    count += 1
-                    lastID = row["id"]
-                    let model = strings.insert(row["model"]).memberAfterInsert
-                    let group = EmbeddingSpaceGroup(model: model, dims: row["dims"])
-                    let session = indexedSessions.insert(row["session_key"]).memberAfterInsert
-                    let kind = strings.insert(row["kind"]).memberAfterInsert
-                    if kind == "tool_call" || kind == "tool_result" { hasToolRows = true }
-                    if errors[group] != nil { continue }
-                    guard let basis = bases[group],
-                          let vector = FrozenPCABasis.normalized(row["vector"], dims: group.dims) else {
-                        invalid += 1
-                        continue
-                    }
-                    points.append(EmbeddingSpacePoint(
-                        id: lastID, position: basis.origin + basis.transform.project(vector), group: group,
-                        harness: strings.insert(row["harness"]).memberAfterInsert,
-                        kind: kind, sessionKey: session
-                    ))
+                let id: Int64 = row["id"]
+                let group = EmbeddingSpaceGroup(model: strings.insert(row["model"]).memberAfterInsert, dims: row["dims"])
+                let session = sessions.insert(row["session_key"]).memberAfterInsert
+                let kind = strings.insert(row["kind"]).memberAfterInsert
+                hasTools = hasTools || kind == "tool_call" || kind == "tool_result"
+                guard let p = positions[id] else {
+                    if errors[group] == nil { invalid += 1 }
+                    continue
                 }
-                if count < 512 { break }
+                points.append(EmbeddingSpacePoint(id: id, position: p, group: group,
+                    harness: strings.insert(row["harness"]).memberAfterInsert, kind: kind, sessionKey: session))
             }
             return EmbeddingSpaceOverview(points: points, totalSessions: totalSessions,
-                                          unembeddedSessions: totalSessions - indexedSessions.count,
-                                          hasToolRows: hasToolRows, invalidCount: invalid, groupErrors: errors)
+                unembeddedSessions: totalSessions - sessions.count, hasToolRows: hasTools,
+                invalidCount: invalid, groupErrors: errors)
+        }
+    }
+
+    /// Direct comparison works for any two valid passages in one vector space,
+    /// including pairs without a graph edge.
+    public func cosineScore(from firstID: Int64, to secondID: Int64) throws -> Float? {
+        try db.dbPool.read { sql in
+            guard let pair = try Row.fetchOne(sql, sql: """
+                SELECT a.vector AS first_vector,b.vector AS second_vector,a.dims
+                FROM event_embeddings a JOIN event_embeddings b ON a.model=b.model AND a.dims=b.dims
+                WHERE a.id=? AND b.id=?
+                """, arguments: [firstID, secondID]),
+                  let a = LocalEmbeddingClient.unitVector(pair["first_vector"], dims: pair["dims"]),
+                  let b = LocalEmbeddingClient.unitVector(pair["second_vector"], dims: pair["dims"]) else { return nil }
+            return min(1, max(-1, LocalEmbeddingClient.cosineSimilarity(a, b)))
+        }
+    }
+
+    /// Reads the selected node's directed outgoing edges. A restricted search
+    /// ranks eligible vectors before truncation, so valid deeper matches survive.
+    public func neighbors(id: Int64, otherSessionsOnly: Bool = false, showTools: Bool = true,
+                          limit: Int = 15) throws -> [EmbeddingSpaceNeighbor] {
+        guard limit > 0 else { return [] }
+        return try db.dbPool.read { sql in
+            var matches: [Match]
+            if !otherSessionsOnly, showTools, limit <= CosineUMAP.neighborCount,
+               let data = try Data.fetchOne(sql, sql: """
+                   SELECT p.neighbors FROM passage_graph_points p JOIN passage_graph_groups g ON g.id=p.group_id
+                   WHERE p.embedding_id=? AND g.revision=g.fitted_revision
+                   """, arguments: [id]) {
+                matches = Array(try Match.decode(data).prefix(limit))
+            } else {
+                guard let source = try Row.fetchOne(sql, sql: "SELECT * FROM event_embeddings WHERE id=?", arguments: [id]),
+                      let unit = LocalEmbeddingClient.unitVector(source["vector"], dims: source["dims"]) else { return [] }
+                let rows = try Row.fetchCursor(sql, sql: """
+                    SELECT b.id,b.vector FROM event_embeddings b JOIN events e ON e.id=b.event_id
+                    WHERE b.model=? AND b.dims=? AND b.id!=? AND (?=0 OR b.session_key!=?)
+                    AND (? OR e.kind NOT IN ('tool_call','tool_result'))
+                    """, arguments: [source["model"] as String, unit.count, id, otherSessionsOnly,
+                                     source["session_key"] as String, showTools])
+                matches = []
+                while let row = try rows.next() {
+                    try Task.checkCancellation()
+                    guard let other = LocalEmbeddingClient.unitVector(row["vector"], dims: unit.count) else { continue }
+                    let score = min(1, max(-1, LocalEmbeddingClient.cosineSimilarity(unit, other)))
+                    matches.append(Match(id: row["id"], score: score))
+                }
+                matches.sort { $0.score == $1.score ? $0.id < $1.id : $0.score > $1.score }
+            }
+            return try matches.prefix(limit).compactMap { match in
+                guard let detail = try Self.detail(id: match.id, in: sql) else { return nil }
+                return EmbeddingSpaceNeighbor(id: detail.id, score: match.score, sessionKey: detail.sessionKey,
+                    title: detail.title, harness: detail.harness, indexedText: detail.indexedText)
+            }
         }
     }
 
     public func detail(id: Int64) throws -> EmbeddingSpaceDetail? {
-        try db.dbPool.read { sql in
-            guard let row = try Row.fetchOne(sql, sql: """
-                SELECT event_id, session_key, chunk_index, content_hash, model, indexed_text FROM event_embeddings WHERE id=?
-                """, arguments: [id]),
-                  let event = try EventRecord.fetchOne(sql, key: row["event_id"] as Int64),
-                  let session = try SessionRecord.fetchOne(sql, key: row["session_key"] as String) else { return nil }
-            var text: String? = row["indexed_text"]
-            if text == nil {
-                let index: Int = row["chunk_index"], hash: String = row["content_hash"]
-                text = EmbeddingHygiene.prepare(event: event, session: session, model: row["model"])
-                    .first { $0.chunkIndex == index && $0.contentHash == hash }?.textForEmbedding
-            }
-            return EmbeddingSpaceDetail(id: id, sessionKey: session.key, title: session.displayTitle,
-                                        harness: session.harness, kind: event.kind, seq: event.seq,
-                                        timestamp: event.ts > 0 ? Date(timeIntervalSince1970: Double(event.ts)) : nil,
-                                        indexedText: text)
+        try db.dbPool.read { try Self.detail(id: id, in: $0) }
+    }
+
+    private static func detail(id: Int64, in sql: Database) throws -> EmbeddingSpaceDetail? {
+        guard let row = try Row.fetchOne(sql, sql: """
+            SELECT event_id, session_key, chunk_index, content_hash, model, indexed_text FROM event_embeddings WHERE id=?
+            """, arguments: [id]),
+              let event = try EventRecord.fetchOne(sql, key: row["event_id"] as Int64),
+              let session = try SessionRecord.fetchOne(sql, key: row["session_key"] as String) else { return nil }
+        var text: String? = row["indexed_text"]
+        if text == nil {
+            let index: Int = row["chunk_index"], hash: String = row["content_hash"]
+            text = EmbeddingHygiene.prepare(event: event, session: session, model: row["model"])
+                .first { $0.chunkIndex == index && $0.contentHash == hash }?.textForEmbedding
         }
+        return EmbeddingSpaceDetail(id: id, sessionKey: session.key, title: session.displayTitle,
+                                    harness: session.harness, kind: event.kind, seq: event.seq,
+                                    timestamp: event.ts > 0 ? Date(timeIntervalSince1970: Double(event.ts)) : nil,
+                                    indexedText: text)
     }
 }

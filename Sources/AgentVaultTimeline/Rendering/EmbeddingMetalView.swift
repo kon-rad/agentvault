@@ -45,6 +45,16 @@ fragment float4 passageFragment(Vertex p [[stage_in]]) {
     if (d > 1) discard_fragment();
     return p.highlight > 0 && d > 0.35 ? float4(1) : p.color;
 }
+struct ConnectionVertex { float4 position [[position]]; };
+vertex ConnectionVertex connectionVertex(uint v [[vertex_id]], constant Uniforms &u [[buffer(0)]],
+                               device const Instance *points [[buffer(1)]],
+                               constant uint *targets [[buffer(2)]]) {
+    uint index = (v % 2 == 0) ? u.selected : targets[v / 2];
+    return { u.matrix * points[index].position };
+}
+fragment float4 connectionFragment(constant float4 &color [[buffer(0)]]) {
+    return color;
+}
 """
 
 @MainActor
@@ -53,6 +63,16 @@ final class EmbeddingMetalView: MTKView, MTKViewDelegate {
     var onSelect: (([Int64]) -> Void)?
     var onWindowClose: (() -> Void)?
     var selectedID: Int64? { didSet { if oldValue != selectedID { needsDisplay = true } } }
+    var neighborIDs: [Int64] = [] { didSet { if oldValue != neighborIDs { needsDisplay = true } } }
+    var comparedID: Int64? { didSet { if oldValue != comparedID { needsDisplay = true } } }
+
+    // Indices address this frame's visible instance buffer, including after a filter or sync.
+    func visibleNeighborIndices() -> [UInt32] {
+        guard let selectedID, indices[selectedID] != nil else { return [] }
+        return neighborIDs.compactMap { indices[$0] }
+    }
+
+    private var connectionPipeline: MTLRenderPipelineState?
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
     private var depthState: MTLDepthStencilState?
@@ -98,6 +118,9 @@ final class EmbeddingMetalView: MTKView, MTKViewDelegate {
             desc.colorAttachments[0].pixelFormat = colorPixelFormat
             desc.depthAttachmentPixelFormat = depthStencilPixelFormat
             pipeline = try device.makeRenderPipelineState(descriptor: desc)
+            desc.vertexFunction = library.makeFunction(name: "connectionVertex")
+            desc.fragmentFunction = library.makeFunction(name: "connectionFragment")
+            connectionPipeline = try device.makeRenderPipelineState(descriptor: desc)
             let depth = MTLDepthStencilDescriptor()
             depth.depthCompareFunction = .lessEqual
             depth.isDepthWriteEnabled = true
@@ -239,10 +262,23 @@ final class EmbeddingMetalView: MTKView, MTKViewDelegate {
                  radiusNDC: SIMD2(diameter / Float(bounds.width), diameter / Float(bounds.height)),
                  hovered: hoveredID.flatMap { indices[$0] } ?? .max,
                  selected: selectedID.flatMap { indices[$0] } ?? .max)
-            encoder.setRenderPipelineState(pipeline)
             encoder.setDepthStencilState(depthState)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<PassageUniforms>.stride, index: 0)
             encoder.setVertexBuffer(instances, offset: 0, index: 1)
+            if uniforms.selected != .max, let connectionPipeline {
+                let comparedIndex = comparedID.flatMap { indices[$0] }
+                let targets = comparedIndex.map { [$0] } ?? visibleNeighborIndices()
+                if !targets.isEmpty {
+                    var color = comparedIndex == nil ? SIMD4<Float>(0.34, 0.62, 0.78, 1) : SIMD4<Float>(1, 0.73, 0.28, 1)
+                    encoder.setRenderPipelineState(connectionPipeline)
+                    targets.withUnsafeBytes { bytes in
+                        encoder.setVertexBytes(bytes.baseAddress!, length: bytes.count, index: 2)
+                    }
+                    encoder.setFragmentBytes(&color, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+                    encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: targets.count * 2)
+                }
+            }
+            encoder.setRenderPipelineState(pipeline)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: points.count)
             // Equal-depth coincident discs share a depth value. Paint their active rim last.
             for index in [uniforms.selected, uniforms.hovered] where index != .max {

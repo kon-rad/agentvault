@@ -96,6 +96,15 @@ public final class LocalEmbeddingClient: EmbeddingProvider, Sendable {
         }
     }
 
+    /// Decode a stored Float16 payload and exclude malformed or non-finite vectors.
+    static func unitVector(_ data: Data, dims: Int) -> [Float]? {
+        guard dims > 0, data.count.isMultiple(of: 2), data.count / 2 == dims else { return nil }
+        let vector = unpackFloat16(data)
+        let norm = sqrt(cosineSimilarity(vector, vector))
+        guard norm.isFinite, norm > 0 else { return nil }
+        return vDSP.divide(vector, norm)
+    }
+
     public static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
         guard a.count == b.count, !a.isEmpty else { return 0 }
         var dot: Float = 0

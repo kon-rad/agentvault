@@ -18,18 +18,7 @@ final class EmbeddingSpaceTests: XCTestCase {
                              vector: LocalEmbeddingClient.packFloat16(values), createdAt: 1)
     }
 
-    func testBasisCompletionAndRoundTrip() throws {
-        for samples: [[Float]] in [[[1]], [[1, 0], [-1, 0]], [[1, 0, 0], [0, 1, 0], [-1, 0, 0]]] {
-            let fitted = try FrozenPCABasis.fit(samples)
-            let saved = try FrozenPCABasis(encoded: fitted.encoded, dims: samples[0].count)
-            XCTAssertEqual(fitted.axes, saved.axes)
-            XCTAssertEqual(fitted.project(samples[0]), saved.project(samples[0]))
-            XCTAssertEqual(fitted.axes[0][0], 1, accuracy: 1e-5)
-            if samples.count == 1 { XCTAssertEqual(fitted.project(samples[0]), .zero) }
-        }
-    }
-
-    func testFrozenPositionsAcrossChangesAndCorruptBasisRecovery() throws {
+    func testGraphPersistenceInvalidationAndCorruptionRecovery() throws {
         let db = try VaultDatabase.inMemory()
         let store = EmbeddingSpaceStore(db: db)
         XCTAssertTrue(try store.overview().points.isEmpty)
@@ -47,31 +36,73 @@ final class EmbeddingSpaceTests: XCTestCase {
         let initial = try store.overview()
         XCTAssertEqual(initial.points.map(\.id), [1, 2, 3])
         XCTAssertEqual(initial.invalidCount, 4)
-        XCTAssertEqual(initial.points[2].position, SIMD3<Float>(5, 0, 0))
+        XCTAssertGreaterThan(initial.points[2].position.x, 1)
+        XCTAssertEqual(try store.neighbors(id: 1).map(\.id), [2])
+        XCTAssertEqual(try store.neighbors(id: 1).first?.score, 0)
+        XCTAssertNil(try store.cosineScore(from: 1, to: 3), "Separate embedding models")
+        XCTAssertNil(try store.cosineScore(from: 1, to: 4), "Malformed vector")
+        XCTAssertNil(try store.cosineScore(from: 1, to: 999), "Missing passage")
+        XCTAssertEqual(try store.cosineScore(from: 1, to: 2), 0)
+        let reopened = EmbeddingSpaceStore(db: try VaultDatabase(path: db.path))
+        XCTAssertEqual(try reopened.overview().points.map(\.position), initial.points.map(\.position))
         try db.dbPool.write { sql in
-            try sql.execute(sql: "DELETE FROM event_embeddings WHERE id=2")
-            try vector([0, 0, 1], id: 8).insert(sql)
+            try vector([1, 0, 0], id: 8).insert(sql)
             try sql.execute(sql: "UPDATE sessions SET title='Changed'")
         }
-        let reopened = EmbeddingSpaceStore(db: try VaultDatabase(path: db.path))
-        let after = try reopened.overview()
-        XCTAssertEqual(after.points[0].position, initial.points[0].position)
-        XCTAssertEqual(after.points[1].position, initial.points[2].position)
+        _ = try reopened.overview()
+        XCTAssertEqual(try store.neighbors(id: 1).map(\.id), [8, 2])
+        XCTAssertEqual(try store.neighbors(id: 1).first?.score, 1)
         try db.dbPool.write { sql in
-            try sql.execute(sql: "UPDATE embedding_space_bases SET transform=X'00' WHERE model='model'")
+            try sql.execute(sql: "UPDATE event_embeddings SET vector=? WHERE id=8",
+                            arguments: [LocalEmbeddingClient.packFloat16([-1,0,0])])
         }
+        // The embedding ID and content hash still match; the bytes changed.
+        XCTAssertEqual(try store.neighbors(id: 1).map(\.id), [2, 8])
+        _ = try store.overview()
+        XCTAssertEqual(try store.neighbors(id: 1).map(\.id), [2, 8])
+        try db.dbPool.write { sql in try sql.execute(sql: "DELETE FROM passage_graph_points WHERE embedding_id=1") }
         let damaged = try reopened.overview()
         XCTAssertEqual(damaged.groupErrors.keys.first?.model, "model")
         XCTAssertEqual(damaged.points.map(\.id), [3])
         try reopened.rebuild(group: .init(model: "model", dims: 3))
-        XCTAssertEqual(try reopened.overview().points.map(\.id), [1, 3, 8])
+        XCTAssertEqual(try reopened.overview().points.map(\.id), [1, 2, 3, 8])
+        try db.dbPool.write { sql in try sql.execute(sql: "DELETE FROM event_embeddings WHERE id=2") }
+        _ = try reopened.overview()
+        XCTAssertEqual(try store.neighbors(id: 1).map(\.id), [8])
         try db.dbPool.write { sql in try sql.execute(sql: "DELETE FROM sessions") }
         XCTAssertNil(try store.detail(id: 1))
         XCTAssertTrue(try store.overview().points.isEmpty)
-        XCTAssertEqual(try db.dbPool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM embedding_space_bases") }, 2)
     }
 
-    func testConcurrentFirstFitPublishesOneBasis() async throws {
+    func testFilteredNeighborsRankAllEligiblePassagesBeforeLimiting() throws {
+        let db = try VaultDatabase.inMemory()
+        try db.dbPool.write { sql in
+            try session.insert(sql)
+            try event.insert(sql)
+            for i in 1...18 {
+                try vector([1,0], id: Int64(i)).insert(sql)
+            }
+            try SessionRecord(key: "s2", harness: "hermes", machine: "m", nativeId: "2", startedAt: 100).insert(sql)
+            for (id,kind,values) in [(20, "tool_call", [0,1] as [Float]), (21, "user", [-1,0])] {
+                try EventRecord(id: Int64(id), key: "e\(id)", sessionKey: "s2", seq: id, ts: 1,
+                                kind: kind, text: "body").insert(sql)
+                try EventEmbeddingRecord(id: Int64(id), eventId: Int64(id), sessionKey: "s2", chunkIndex: 0,
+                    contentHash: "hash", model: "model", dims: 2, vector: LocalEmbeddingClient.packFloat16(values),
+                    createdAt: 1, indexedText: "indexed payload \(id)").insert(sql)
+            }
+        }
+        let store = EmbeddingSpaceStore(db: db)
+        _ = try store.overview()
+        XCTAssertEqual(try store.neighbors(id: 1).map(\.id), Array(2...16).map(Int64.init))
+        XCTAssertEqual(try store.neighbors(id: 1, otherSessionsOnly: true).map(\.id), [20,21])
+        let matches = try store.neighbors(id: 1, otherSessionsOnly: true, showTools: false, limit: 1)
+        XCTAssertEqual(matches.map(\.id), [21])
+        XCTAssertEqual(matches.first?.indexedText, "indexed payload 21")
+        XCTAssertEqual(matches.first?.score, -1)
+        XCTAssertEqual(try store.cosineScore(from: 1, to: 21), -1, "Compare across the top-k cutoff")
+    }
+
+    func testConcurrentFirstFitPublishesOneGraph() async throws {
         let db = try VaultDatabase.inMemory()
         let session = self.session, event = self.event, row = vector([1, 0, -1], id: 100)
         try await db.dbPool.write { sql in
@@ -89,8 +120,33 @@ final class EmbeddingSpaceTests: XCTestCase {
             return coordinates
         }
         XCTAssertEqual(coordinates, Array(repeating: .zero, count: 8))
-        let count = try await db.dbPool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM embedding_space_bases") }
+        let count = try await db.dbPool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM passage_graph_points") }
         XCTAssertEqual(count, 1)
+    }
+
+    func testReplacingAcrossModelGroupsInvalidatesDisplacedGroup() throws {
+        let db = try VaultDatabase.inMemory()
+        let store = EmbeddingSpaceStore(db: db)
+        try db.dbPool.write { sql in
+            try session.insert(sql)
+            try event.insert(sql)
+            try vector([1,0], id: 1).insert(sql)
+            try vector([0,1], id: 2).insert(sql)
+        }
+        _ = try store.overview()
+        try db.dbPool.write { sql in
+            try sql.execute(sql: """
+                INSERT OR REPLACE INTO event_embeddings
+                (id,event_id,session_key,chunk_index,content_hash,model,dims,vector,created_at)
+                SELECT id,event_id,session_key,chunk_index,content_hash,'other',dims,vector,created_at
+                FROM event_embeddings WHERE id=1
+                """)
+        }
+        XCTAssertTrue(try store.neighbors(id: 2).isEmpty)
+        let updated = try store.overview()
+        XCTAssertTrue(updated.groupErrors.isEmpty)
+        XCTAssertEqual(updated.points.map(\.id), [1,2])
+        XCTAssertTrue(try store.neighbors(id: 2).isEmpty)
     }
 
     func testLegacyMigrationAndHashVerification() throws {
