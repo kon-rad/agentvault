@@ -62,27 +62,33 @@ struct EmbeddingPickGrid {
 
     func pick(at point: CGPoint) -> [Int64] {
         let cursor = SIMD2(Float(point.x), Float(point.y))
-        var candidates: [Entry] = []
-        neighbors(cursor, radius: 8) { candidates.append($0) }
+        // Every disc that can cover a candidate is within 8 + radius of
+        // the pointer. Read those grid cells once, then test front to back.
+        var local: [Entry] = []
+        neighbors(cursor, radius: 8 + Self.radius) { local.append($0) }
+        local.sort { ($0.depth, $0.id) < ($1.depth, $1.id) }
+        var candidates = local.filter { simd_distance_squared($0.center, cursor) <= 64 }
         candidates.sort {
             let a = simd_distance_squared($0.center, cursor)
             let b = simd_distance_squared($1.center, cursor)
             if a != b { return a < b }
             return ($0.depth, $0.id) < ($1.depth, $1.id)
         }
+        let coincidentSquared: Float = 0.0001
         for hit in candidates {
             var hidden = false
-            var coincident: [Entry] = []
-            neighbors(hit.center, radius: Self.radius) { other in
-                if simd_distance_squared(other.center, hit.center) < 0.0001 {
-                    coincident.append(other)
-                    if (other.depth, other.id) < (hit.depth, hit.id) { hidden = true }
-                } else if other.depth < hit.depth {
+            for other in local {
+                if other.id == hit.id { break }
+                let distance = simd_distance_squared(other.center, hit.center)
+                if distance < coincidentSquared || (other.depth < hit.depth && distance <= Self.radius * Self.radius) {
                     hidden = true
+                    break
                 }
             }
             if !hidden {
-                return coincident.sorted { ($0.depth, $0.id) < ($1.depth, $1.id) }.map(\.id)
+                return local.compactMap {
+                    simd_distance_squared($0.center, hit.center) < coincidentSquared ? $0.id : nil
+                }
             }
         }
         return []
