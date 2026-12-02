@@ -20,6 +20,17 @@ final class EmbeddingCanvasTests: XCTestCase {
         XCTAssertTrue(grid.pick(at: CGPoint(x: 61, y: 50)).isEmpty)
     }
 
+    func testPointOutsideHitSlopCanOccludeAnInsideCandidate() {
+        var grid = EmbeddingPickGrid()
+        let points = [
+            EmbeddingCanvasPoint(id: 1, position: SIMD3(7.0 / 64, 0, 0.5), harness: "codex"),
+            EmbeddingCanvasPoint(id: 2, position: SIMD3(9.0 / 64, 0, 0.2), harness: "codex"),
+        ]
+        grid.rebuild(points: points, matrix: matrix_identity_float4x4, size: CGSize(width: 128, height: 128))
+        XCTAssertEqual(grid.pick(at: CGPoint(x: 64, y: 64)), [])
+        XCTAssertEqual(grid.pick(at: CGPoint(x: 65, y: 64)), [2])
+    }
+
     @MainActor
     func testMetalHandAndMousePickSamePointAndRefreshKeepsCamera() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
