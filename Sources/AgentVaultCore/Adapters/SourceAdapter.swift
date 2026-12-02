@@ -45,14 +45,20 @@ public enum AdapterHelpers {
         return "\(inode):\(size)"
     }
 
-    public static func parseISO8601(_ str: String?) -> Int64 {
-        guard let str, !str.isEmpty else { return Int64(Date().timeIntervalSince1970) }
+    public static func parseISO8601Optional(_ value: String?) -> Int64? {
+        guard let str = value?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty else {
+            return nil
+        }
         let fmt = ISO8601DateFormatter()
         fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let d = fmt.date(from: str) { return Int64(d.timeIntervalSince1970) }
         fmt.formatOptions = [.withInternetDateTime]
         if let d = fmt.date(from: str) { return Int64(d.timeIntervalSince1970) }
-        return Int64(Date().timeIntervalSince1970)
+        return nil
+    }
+
+    public static func parseISO8601(_ value: String?) -> Int64 {
+        parseISO8601Optional(value) ?? Int64(Date().timeIntervalSince1970)
     }
 
     public static func splitTextAndBody(_ text: String) -> (inline: String, compressed: Data?) {

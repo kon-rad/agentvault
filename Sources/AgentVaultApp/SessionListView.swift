@@ -24,16 +24,57 @@ struct SessionListView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(state.sessions) { session in
-                    Button {
-                        state.openChat(sessionKey: session.key)
-                    } label: {
-                        sessionRow(session)
+                HStack(spacing: 0) {
+                    sessionList
+                    if let key = state.revealedSessionKey, let record = state.sessions.first(where: { $0.key == key }) {
+                        Divider()
+                        sessionDetail(record)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
+        .onDisappear { if state.revealedSessionKey != nil { state.closeSessionDetail() } }
+    }
+
+    private var sessionList: some View {
+        ScrollViewReader { proxy in
+            List(state.sessions) { session in
+                Button {
+                    state.openChat(sessionKey: session.key)
+                } label: {
+                    sessionRow(session)
+                }
+                .buttonStyle(.plain)
+                .id(session.key)
+                .listRowBackground(state.revealedSessionKey == session.key ? Color.accentColor.opacity(0.12) : Color.clear)
+            }
+            .onChange(of: state.revealedSessionKey, initial: true) { _, key in
+                if let key { proxy.scrollTo(key, anchor: .center) }
+            }
+        }
+    }
+
+    private func sessionDetail(_ session: SessionRecord) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Session details").font(.headline)
+                Spacer()
+                Button { state.closeSessionDetail() } label: {
+                    Image(systemName: "xmark").accessibilityLabel("Close session details")
+                }
+                .buttonStyle(.borderless)
+            }
+            Text(session.displayTitle).font(.title3).textSelection(.enabled)
+            HarnessBadge(harness: session.harness)
+            if let project = session.projectRoot { Text(project).textSelection(.enabled) }
+            if let model = session.model { Text(model) }
+            Text(Date(timeIntervalSince1970: TimeInterval(session.startedAt)), format: .dateTime)
+            Text("\(session.eventCount) events")
+            Button("Open transcript") { state.openChat(sessionKey: session.key) }
+            Spacer()
+        }
+        .padding()
+        .frame(width: 300)
     }
 
     private var filterBar: some View {

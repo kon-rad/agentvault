@@ -83,9 +83,11 @@ All vault data and configuration live in `~/Library/Application Support/AgentVau
 
 ## How to Use the App
 
-AgentVault is organized into five views in the top bar:
+Use the tabs at the top of the window to explore your archive.
 
 - **Overview:** Select a time window (`7D`, `30D`, `90D`, `All`) to inspect 6 KPI cards with 30-day sparklines, a 52-week GitHub-style activity heatmap (hover any tile for date, sessions, and tokens), daily activity by harness (hover any bar for exact date and harness percentages), tokens by type, daily cost by model + reported cost, top 10 projects, model share, top 15 tools + error rates, Codex rate limits, and ingest/embedding health. Click harness badges, projects, or models to drill directly into filtered Sessions.
+- **Timeline** shows sessions and their events in a 3D timeline. Orbit, pan, and zoom with the trackpad or enable Hands to use the camera.
+- **Embedding Space** opens a map of all indexed passages, colored by harness. Click a dot or aim and briefly pinch with Hands enabled to read the exact indexed text. Open its session or jump to the containing transcript event. Show tools changes which points appear. Fit all returns to the overview. Each model and vector size has its own frozen projection, so familiar points keep their positions after sync. Older passages display their indexed text when reconstruction matches the saved hash.
 - **Sessions:** Browse and filter every session by Harness, Project, Model, Date Range, Errors-only, and Subagents; sort by Newest, Tokens, or Cost. Click any row to open it in Transcripts.
 - **Transcripts:** Read full redacted sessions with a persistent searchable sidebar for one-click switching. Includes a sticky metadata/cost header, **Copy resume command**, **Reveal source file**, **Open in Terminal**, `Prose only` / `Prose + tools` / `Everything` filter, collapsed thinking blocks (+ "Expand all"), expandable tool pills with lazy `>64KB` decompression, highlighted `[REDACTED:...]` badges, a clickable minimap rail with jump buttons (Next User / Next Error / Search Hit), per-turn Raw JSON disclosure, and a collapsible session `meta_json` drawer.
 - **Search:** Instant 150 ms debounced search in **Hybrid (RRF)**, **Exact (FTS5)**, or **Semantic (Cosine)** mode, with Project, Turn Kind, and Date Range filters. Click any result to jump straight to that exact turn in Transcripts.

@@ -185,6 +185,110 @@ public final class VaultDatabase: Sendable {
             """)
         }
 
+        migrator.registerMigration("v2_timeline_indexes") { db in
+            try db.execute(sql: """
+            CREATE INDEX IF NOT EXISTS events_ts_session ON events(ts, session_key);
+            CREATE INDEX IF NOT EXISTS sessions_time_range ON sessions(started_at, ended_at);
+            """)
+        }
+
+        migrator.registerMigration("v3_repair_claude_code_timestamps") { db in
+            // Repair historical Claude Code events whose JSONL lines lacked a "timestamp" field
+            // and were previously stamped with sync-time Date(), stretching old sessions across days.
+            try db.execute(sql: """
+            UPDATE events
+            SET ts = COALESCE(
+                (SELECT e2.ts FROM events e2
+                 WHERE e2.session_key = events.session_key
+                   AND e2.seq < events.seq
+                   AND e2.raw_json LIKE '%"timestamp"%'
+                 ORDER BY e2.seq DESC LIMIT 1),
+                (SELECT e3.ts FROM events e3
+                 WHERE e3.session_key = events.session_key
+                   AND e3.seq > events.seq
+                   AND e3.raw_json LIKE '%"timestamp"%'
+                 ORDER BY e3.seq ASC LIMIT 1),
+                ts
+            )
+            WHERE session_key IN (SELECT key FROM sessions WHERE harness = 'claude-code')
+              AND raw_json IS NOT NULL
+              AND raw_json NOT LIKE '%"timestamp"%';
+
+            UPDATE sessions
+            SET started_at = COALESCE(
+                    (SELECT MIN(e.ts) FROM events e
+                     WHERE e.session_key = sessions.key
+                       AND e.active = 1
+                       AND e.kind IN ('user', 'assistant', 'thinking', 'tool_call', 'tool_result')),
+                    started_at
+                ),
+                ended_at = COALESCE(
+                    (SELECT MAX(e.ts) FROM events e
+                     WHERE e.session_key = sessions.key
+                       AND e.active = 1
+                       AND e.kind IN ('user', 'assistant', 'thinking', 'tool_call', 'tool_result')),
+                    ended_at
+                )
+            WHERE harness = 'claude-code';
+            """)
+        }
+
+        migrator.registerMigration("v4_repair_claude_code_null_raw_timestamps") { db in
+            // In ClaudeCodeAdapter, multi-block content arrays attach raw_json only to the first block
+            // and set raw_json = NULL on subsequent blocks of the same JSONL line.
+            // Inherit the (already repaired) timestamp of the nearest preceding non-NULL raw_json row in the same session.
+            try db.execute(sql: """
+            UPDATE events
+            SET ts = COALESCE(
+                (SELECT e2.ts FROM events e2
+                 WHERE e2.session_key = events.session_key
+                   AND e2.seq < events.seq
+                   AND e2.raw_json IS NOT NULL
+                 ORDER BY e2.seq DESC LIMIT 1),
+                (SELECT e3.ts FROM events e3
+                 WHERE e3.session_key = events.session_key
+                   AND e3.seq > events.seq
+                   AND e3.raw_json IS NOT NULL
+                 ORDER BY e3.seq ASC LIMIT 1),
+                ts
+            )
+            WHERE session_key IN (SELECT key FROM sessions WHERE harness = 'claude-code')
+              AND raw_json IS NULL;
+
+            UPDATE sessions
+            SET started_at = COALESCE(
+                    (SELECT MIN(e.ts) FROM events e
+                     WHERE e.session_key = sessions.key
+                       AND e.active = 1
+                       AND e.kind IN ('user', 'assistant', 'thinking', 'tool_call', 'tool_result')),
+                    started_at
+                ),
+                ended_at = COALESCE(
+                    (SELECT MAX(e.ts) FROM events e
+                     WHERE e.session_key = sessions.key
+                       AND e.active = 1
+                       AND e.kind IN ('user', 'assistant', 'thinking', 'tool_call', 'tool_result')),
+                    ended_at
+                )
+            WHERE harness = 'claude-code';
+            """)
+        }
+
+        migrator.registerMigration("v5_embedding_space") { db in
+            try db.execute(sql: """
+            ALTER TABLE event_embeddings ADD COLUMN indexed_text TEXT;
+            CREATE TABLE embedding_space_bases (
+                model TEXT NOT NULL,
+                dims INTEGER NOT NULL,
+                version INTEGER NOT NULL,
+                transform BLOB NOT NULL,
+                origin_slot INTEGER NOT NULL UNIQUE,
+                PRIMARY KEY(model, dims, version)
+            );
+            CREATE INDEX event_embeddings_group ON event_embeddings(model, dims, id);
+            """)
+        }
+
         return migrator
     }
 }

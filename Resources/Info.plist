@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.argo.agentvault</string>
+    <key>CFBundleName</key>
+    <string>AgentVault</string>
+    <key>CFBundleDisplayName</key>
+    <string>AgentVault</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>NSCameraUsageDescription</key>
+    <string>AgentVault uses your camera locally on this Mac to track hand pinch gestures for navigating Timeline and Embedding Space. No video is recorded or sent off-device.</string>
+</dict>
+</plist>
