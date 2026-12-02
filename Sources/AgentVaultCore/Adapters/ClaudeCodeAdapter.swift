@@ -48,6 +48,14 @@ public struct ClaudeCodeAdapter: SourceAdapter {
         )
         var minTs: Int64 = .max
         var maxTs: Int64 = 0
+        var lastKnownTs: Int64? = nil
+        let fileMtime: Int64 = {
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: source.path),
+               let mdate = attrs[.modificationDate] as? Date {
+                return Int64(mdate.timeIntervalSince1970)
+            }
+            return Int64(Date().timeIntervalSince1970)
+        }()
         var seq = 0
         var seenMessageUsage = Set<String>()
 
@@ -72,7 +80,15 @@ public struct ClaudeCodeAdapter: SourceAdapter {
             }
 
             let nativeType = obj["type"] as? String ?? "unknown"
-            let ts = AdapterHelpers.parseISO8601(obj["timestamp"] as? String)
+            let parsedTs = AdapterHelpers.parseISO8601Optional(obj["timestamp"] as? String)
+            let ts: Int64
+            if let parsedTs {
+                ts = parsedTs
+                lastKnownTs = parsedTs
+            } else {
+                // Inherit the previous event's timestamp (or file mtime) instead of fabricating sync-time Date().
+                ts = lastKnownTs ?? fileMtime
+            }
             minTs = min(minTs, ts)
             maxTs = max(maxTs, ts)
 

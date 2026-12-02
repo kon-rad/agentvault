@@ -221,7 +221,8 @@ public final class SyncEngine: Sendable {
                         model: model,
                         dims: vec.count,
                         vector: LocalEmbeddingClient.packFloat16(vec),
-                        createdAt: now
+                        createdAt: now,
+                        indexedText: item.chunk.textForEmbedding
                     )
                     try rec.save(db)
                     count += 1

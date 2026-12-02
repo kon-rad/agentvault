@@ -26,6 +26,7 @@ final class ChatViewModel: ObservableObject {
     @Published var currentCursorSeq: Int = 0
 
     private let store: SessionDetailStore
+    private var loadGeneration = 0
     private let pageSize = 150
     private var loadedSessionKey: String?
 
@@ -44,12 +45,18 @@ final class ChatViewModel: ObservableObject {
             fullBodyByEventId.removeAll()
             loadingBodyIds.removeAll()
         }
+        if targetSeq != nil {
+            filterMode = .everything
+            activeBranchOnly = false
+        }
         highlightedSeq = targetSeq
         reloadFromStart(targetSeq: targetSeq)
     }
 
     func reloadFromStart(targetSeq: Int? = nil) {
         guard let sessionKey = loadedSessionKey else { return }
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         let mode = filterMode
         let branchOnly = activeBranchOnly
@@ -66,7 +73,7 @@ final class ChatViewModel: ObservableObject {
                 // If jumping to a targetSeq, calculate how many events to load upfront
                 var initialLimit = pageSize
                 if let targetSeq, let markers = meta?.minimap,
-                   let idx = markers.firstIndex(where: { $0.seq >= targetSeq }) {
+                   let idx = markers.firstIndex(where: { $0.seq == targetSeq }) {
                     initialLimit = max(pageSize, idx + 40)
                 }
                 let page = (try? store.loadEventsPage(
@@ -79,12 +86,13 @@ final class ChatViewModel: ObservableObject {
                 return (meta, page)
             }.value
 
+            guard generation == self.loadGeneration else { return }
             self.metadata = result.0
             self.events = result.1
             self.hasMorePages = result.1.count < (result.0?.minimap.count ?? 0)
             self.isLoading = false
 
-            if let targetSeq, let match = result.1.first(where: { $0.seq >= targetSeq }) {
+            if let targetSeq, let match = result.1.first(where: { $0.seq == targetSeq }) {
                 self.currentCursorSeq = match.seq
                 self.scrollTargetEventId = match.id
             } else if let first = result.1.first {
@@ -108,6 +116,7 @@ final class ChatViewModel: ObservableObject {
             return
         }
         isLoading = true
+        let generation = loadGeneration
         let offset = events.count
         let mode = filterMode
         let branchOnly = activeBranchOnly
@@ -125,6 +134,7 @@ final class ChatViewModel: ObservableObject {
                 )) ?? []
             }.value
 
+            guard generation == self.loadGeneration else { return }
             self.events.append(contentsOf: next)
             self.hasMorePages = self.events.count < totalExpected && !next.isEmpty
             self.isLoading = false
@@ -513,7 +523,7 @@ struct ChatView: View {
             .pickerStyle(.segmented)
             .frame(width: 290)
             .onChange(of: vm.filterMode) { _, _ in
-                vm.reloadFromStart()
+                vm.reloadFromStart(targetSeq: vm.highlightedSeq)
             }
 
             Toggle("Expand all thinking", isOn: $vm.expandAllThinking)
@@ -529,7 +539,7 @@ struct ChatView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 200)
                 .onChange(of: vm.activeBranchOnly) { _, _ in
-                    vm.reloadFromStart()
+                    vm.reloadFromStart(targetSeq: vm.highlightedSeq)
                 }
             }
 
@@ -681,7 +691,7 @@ struct ChatView: View {
                 }
                 .padding(16)
             }
-            .onChange(of: vm.scrollTargetEventId) { _, targetId in
+            .onChange(of: vm.scrollTargetEventId, initial: true) { _, targetId in
                 if let targetId {
                     withAnimation(.easeInOut(duration: 0.25)) {
                         proxy.scrollTo(targetId, anchor: .center)

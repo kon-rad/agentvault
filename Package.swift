@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .library(name: "AgentVaultCore", targets: ["AgentVaultCore"]),
+        .library(name: "AgentVaultTimeline", targets: ["AgentVaultTimeline"]),
         .executable(name: "av", targets: ["av"]),
         .executable(name: "AgentVaultApp", targets: ["AgentVaultApp"])
     ],
@@ -22,6 +23,13 @@ let package = Package(
                 .product(name: "GRDB", package: "GRDB.swift")
             ]
         ),
+        .target(
+            name: "AgentVaultTimeline",
+            dependencies: [
+                "AgentVaultCore",
+                .product(name: "GRDB", package: "GRDB.swift")
+            ]
+        ),
         .executableTarget(
             name: "av",
             dependencies: [
@@ -32,12 +40,26 @@ let package = Package(
         .executableTarget(
             name: "AgentVaultApp",
             dependencies: [
-                "AgentVaultCore"
+                "AgentVaultCore",
+                "AgentVaultTimeline"
+            ],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker", "-sectcreate",
+                    "-Xlinker", "__TEXT",
+                    "-Xlinker", "__info_plist",
+                    "-Xlinker", "Resources/Info.plist"
+                ])
             ]
         ),
         .testTarget(
             name: "AgentVaultCoreTests",
             dependencies: ["AgentVaultCore"]
+        ),
+        .testTarget(name: "AgentVaultAppTests", dependencies: ["AgentVaultApp"]),
+        .testTarget(
+            name: "AgentVaultTimelineTests",
+            dependencies: ["AgentVaultTimeline", "AgentVaultCore"]
         )
     ]
 )

@@ -281,6 +281,7 @@ public struct EventEmbeddingRecord: Codable, FetchableRecord, PersistableRecord,
     public var model: String
     public var dims: Int
     public var vector: Data
+    public var indexedText: String?
     public var createdAt: Int64
 
     enum CodingKeys: String, CodingKey {
@@ -289,6 +290,7 @@ public struct EventEmbeddingRecord: Codable, FetchableRecord, PersistableRecord,
         case sessionKey = "session_key"
         case chunkIndex = "chunk_index"
         case contentHash = "content_hash"
+        case indexedText = "indexed_text"
         case createdAt = "created_at"
     }
 
@@ -301,7 +303,8 @@ public struct EventEmbeddingRecord: Codable, FetchableRecord, PersistableRecord,
         model: String,
         dims: Int,
         vector: Data,
-        createdAt: Int64
+        createdAt: Int64,
+        indexedText: String? = nil
     ) {
         self.id = id
         self.eventId = eventId
@@ -312,6 +315,7 @@ public struct EventEmbeddingRecord: Codable, FetchableRecord, PersistableRecord,
         self.dims = dims
         self.vector = vector
         self.createdAt = createdAt
+        self.indexedText = indexedText
     }
 }
 

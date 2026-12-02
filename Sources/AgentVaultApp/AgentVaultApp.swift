@@ -1,10 +1,13 @@
 import SwiftUI
 import AppKit
 import AgentVaultCore
+import AgentVaultTimeline
 import GRDB
 
 enum AppTab: String, CaseIterable, Identifiable {
     case dashboard = "Overview"
+    case timeline = "Timeline"
+    case embeddingSpace = "Embedding Space"
     case list = "Sessions"
     case chat = "Transcripts"
     case search = "Search"
@@ -15,6 +18,8 @@ enum AppTab: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .dashboard: return "chart.bar.xaxis"
+        case .timeline: return "cube.transparent"
+        case .embeddingSpace: return "circle.grid.3x3"
         case .list: return "list.bullet.rectangle"
         case .chat: return "doc.text.magnifyingglass"
         case .search: return "magnifyingglass"
@@ -28,6 +33,8 @@ final class AppState: ObservableObject {
     @Published var selectedTab: AppTab = .dashboard
     @Published var sessions: [SessionRecord] = []
     @Published var selectedSessionKey: String?
+    @Published private(set) var syncRevision = 0
+    @Published var revealedSessionKey: String?
     @Published var pendingScrollSeq: Int?
 
     // Global & List Filters
@@ -58,11 +65,25 @@ final class AppState: ObservableObject {
     let prices: PriceCatalog
     var analyticsEngine: AnalyticsEngine
     let sessionDetailStore: SessionDetailStore
+    let allowsSync: Bool
+    private var externalDataVersion: Int?
     private var syncEngine: SyncEngine
     private var searchEngine: HybridSearchEngine
 
-    init() {
-        let database = try! VaultDatabase()
+    /// A scratch archive can be opened for offline review without polling the installed sources.
+    static func launch(arguments: [String] = CommandLine.arguments) -> AppState {
+        if let flag = arguments.firstIndex(of: "--archive-preview") {
+            guard arguments.indices.contains(flag + 1),
+                  FileManager.default.fileExists(atPath: arguments[flag + 1]) else {
+                fatalError("--archive-preview requires an existing archive copy")
+            }
+            return AppState(database: try! VaultDatabase(path: arguments[flag + 1]), automaticallySync: false)
+        }
+        return AppState(database: try! VaultDatabase())
+    }
+
+    init(database: VaultDatabase, automaticallySync: Bool = true) {
+        self.allowsSync = automaticallySync
         let priceCatalog = PriceCatalog.load()
         let loadedConfig = VaultConfig.load()
         let embedder = LocalEmbeddingClient(config: loadedConfig.embeddingConfig)
@@ -79,6 +100,8 @@ final class AppState: ObservableObject {
         if let idx = args.firstIndex(of: "--tab"), idx + 1 < args.count {
             switch args[idx + 1].lowercased() {
             case "overview", "dashboard": selectedTab = .dashboard
+            case "timeline", "3d": selectedTab = .timeline
+            case "embedding-space": selectedTab = .embeddingSpace
             case "sessions", "list": selectedTab = .list
             case "transcripts", "chat": selectedTab = .chat
             case "search": selectedTab = .search
@@ -90,6 +113,7 @@ final class AppState: ObservableObject {
         loadFilterFacets()
         loadSessions()
 
+        guard automaticallySync else { return }
         Task {
             await syncNow()
             while !Task.isCancelled {
@@ -147,6 +171,7 @@ final class AppState: ObservableObject {
         let showSubs = includeSubagents
         let sortOrder = listSortOrder
         let catalog = prices
+        let revealedKey = selectedTab == .chat ? selectedSessionKey : revealedSessionKey
 
         let fetched: [SessionRecord] = (try? db.dbPool.read { db -> [SessionRecord] in
             var req = SessionRecord.all()
@@ -186,6 +211,11 @@ final class AppState: ObservableObject {
                     return ca > cb
                 }
             }
+            // A map route may target a session outside the current filters or 500-row list.
+            if let key = revealedKey, !list.contains(where: { $0.key == key }),
+               let session = try SessionRecord.fetchOne(db, key: key) {
+                list.insert(session, at: 0)
+            }
             return list
         }) ?? []
 
@@ -210,10 +240,23 @@ final class AppState: ObservableObject {
         return CostBreakdown(pricedUsd: 0, unpricedTokens: calc.totalTokens, unpricedModels: [session.model ?? "unknown"])
     }
 
+    func openSession(sessionKey: String) {
+        revealedSessionKey = sessionKey
+        selectedSessionKey = sessionKey
+        loadSessions()
+        selectedTab = .list
+    }
+
+    func closeSessionDetail() {
+        revealedSessionKey = nil
+        loadSessions()
+    }
+
     func openChat(sessionKey: String, scrollToSeq: Int? = nil) {
         pendingScrollSeq = scrollToSeq
         selectedSessionKey = sessionKey
         selectedTab = .chat
+        if !sessions.contains(where: { $0.key == sessionKey }) { loadSessions() }
     }
 
     func openListFiltered(harness: String? = nil, project: String? = nil, model: String? = nil) {
@@ -241,11 +284,27 @@ final class AppState: ObservableObject {
     }
 
     func syncNow() async {
+        guard allowsSync, !isSyncing else { return }
         isSyncing = true
         let engine = self.syncEngine
-        _ = try? await Task.detached(priority: .userInitiated) {
+        let summary = try? await Task.detached(priority: .userInitiated) {
             try await engine.sync(rebuild: false, embed: true)
         }.value
+        // SQLite's data_version on the same writer connection detects imports from the CLI.
+        // Own writes only require new coordinates when sync actually changed archive content.
+        let version = try? await db.dbPool.writeWithoutTransaction { db in
+            try Int.fetchOne(db, sql: "PRAGMA data_version")
+        }
+        if let summary {
+            if summary.sessionsUpserted > 0 || summary.eventsInserted > 0 || summary.chunksEmbedded > 0
+                || version != externalDataVersion {
+                syncRevision &+= 1
+            }
+        } else {
+            // A later source may fail after previous source transactions committed.
+            syncRevision &+= 1
+        }
+        externalDataVersion = version
         loadFilterFacets()
         loadSessions()
         isSyncing = false
@@ -273,7 +332,7 @@ final class AppState: ObservableObject {
 
 @main
 struct AgentVaultApp: App {
-    @StateObject private var state = AppState()
+    @StateObject private var state = AppState.launch()
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
@@ -297,20 +356,22 @@ struct AgentVaultApp: App {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 520)
+                    .frame(minWidth: 685, idealWidth: 750, maxWidth: 780)
 
                     Spacer()
 
-                    Picker("Harness", selection: $state.harnessFilter) {
-                        Text("All Harnesses").tag("all")
-                        ForEach(HarnessKind.allCases, id: \.rawValue) { h in
-                            Text(h.displayName).tag(h.rawValue)
+                    if state.selectedTab != .embeddingSpace && state.selectedTab != .timeline {
+                        Picker("Harness", selection: $state.harnessFilter) {
+                            Text("All Harnesses").tag("all")
+                            ForEach(HarnessKind.allCases, id: \.rawValue) { h in
+                                Text(h.displayName).tag(h.rawValue)
+                            }
                         }
-                    }
-                    .frame(width: 145)
-                    .onChange(of: state.harnessFilter) { _, _ in
-                        state.loadSessions()
-                        Task { await state.runSearch() }
+                        .frame(width: 145)
+                        .onChange(of: state.harnessFilter) { _, _ in
+                            state.loadSessions()
+                            Task { await state.runSearch() }
+                        }
                     }
 
                     Button {
@@ -318,7 +379,7 @@ struct AgentVaultApp: App {
                     } label: {
                         Label(state.isSyncing ? "Syncing..." : "Sync", systemImage: "arrow.clockwise")
                     }
-                    .disabled(state.isSyncing)
+                    .disabled(state.isSyncing || !state.allowsSync)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -329,6 +390,11 @@ struct AgentVaultApp: App {
                 switch state.selectedTab {
                 case .dashboard:
                     DashboardView(state: state)
+                case .timeline:
+                    TimelinePageView(db: state.db, harnessFilter: state.harnessFilter, onOpenTranscript: state.openChat)
+                case .embeddingSpace:
+                    EmbeddingSpacePageView(db: state.db, syncRevision: state.syncRevision,
+                                           onOpenSession: state.openSession, onOpenTranscript: { state.openChat(sessionKey: $0, scrollToSeq: $1) })
                 case .list:
                     SessionListView(state: state)
                 case .chat:
