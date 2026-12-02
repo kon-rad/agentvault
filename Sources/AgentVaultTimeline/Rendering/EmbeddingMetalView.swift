@@ -2,6 +2,15 @@ import AppKit
 import MetalKit
 import simd
 
+struct EmbeddingGroupCaption: Sendable {
+    let title: String
+    let center: SIMD3<Float>
+}
+
+private final class GroupLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private struct PassageInstance {
     var position: SIMD4<Float>
     var color: SIMD4<Float>
@@ -65,6 +74,7 @@ final class EmbeddingMetalView: MTKView, MTKViewDelegate {
     private var closeObserver: NSObjectProtocol?
     private var offscreenColor: MTLTexture?
     private var offscreenDepth: MTLTexture?
+    private var groupLabels: [(center: SIMD3<Float>, label: GroupLabel)] = []
     private var failureLabel: NSTextField?
 
     override init(frame: CGRect, device: MTLDevice?) {
@@ -131,6 +141,37 @@ final class EmbeddingMetalView: MTKView, MTKViewDelegate {
         needsDisplay = true
     }
 
+    func replaceCaptions(_ captions: [EmbeddingGroupCaption]) {
+        for entry in groupLabels { entry.label.removeFromSuperview() }
+        groupLabels = captions.map { caption in
+            let label = GroupLabel(labelWithString: caption.title)
+            label.textColor = .white
+            label.backgroundColor = NSColor.black.withAlphaComponent(0.72)
+            label.drawsBackground = true
+            label.font = .systemFont(ofSize: 11, weight: .medium)
+            label.sizeToFit()
+            addSubview(label)
+            return (caption.center, label)
+        }
+        needsDisplay = true
+    }
+
+    private func positionCaptions() {
+        guard !groupLabels.isEmpty else { return }
+        let projection = matrix
+        for (center, label) in groupLabels {
+            let clip = projection * SIMD4(center, 1)
+            let visible = clip.w > 0 && clip.z >= 0 && clip.z <= clip.w
+                && abs(clip.x) <= clip.w && abs(clip.y) <= clip.w
+            label.isHidden = !visible
+            if visible {
+                let x = CGFloat(1 + clip.x / clip.w) * bounds.width / 2
+                let y = CGFloat(1 + clip.y / clip.w) * bounds.height / 2
+                label.setFrameOrigin(NSPoint(x: x - label.frame.width / 2, y: y + 10))
+            }
+        }
+    }
+
     func fitAll() {
         guard let first = points.first, bounds.width > 1, bounds.height > 1 else { return }
         var lo = first.position, hi = first.position
@@ -166,6 +207,7 @@ final class EmbeddingMetalView: MTKView, MTKViewDelegate {
     func draw(in view: MTKView) {
         guard bounds.width > 1, bounds.height > 1 else { return }
         if firstFitPending { fitAll() }
+        positionCaptions()
         if let point = pendingSelect {
             pendingSelect = nil
             let hits = pick(at: point)

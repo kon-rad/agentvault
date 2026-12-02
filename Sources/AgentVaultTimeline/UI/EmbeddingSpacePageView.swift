@@ -6,12 +6,22 @@ struct VisiblePassages {
     let ids: Set<Int64>
     let sessionCount: Int
     let harnesses: [String]
+    let captions: [EmbeddingGroupCaption]
 
     init(_ passages: [EmbeddingSpacePoint]) {
         points = passages.map { EmbeddingCanvasPoint(id: $0.id, position: $0.position, harness: $0.harness) }
         ids = Set(passages.map(\.id))
         sessionCount = Set(passages.map(\.sessionKey)).count
         harnesses = Set(passages.map(\.harness)).sorted()
+        var bounds: [EmbeddingSpaceGroup: (min: SIMD3<Float>, max: SIMD3<Float>)] = [:]
+        for passage in passages {
+            let p = passage.position
+            let previous = bounds[passage.group] ?? (p, p)
+            bounds[passage.group] = (pointwiseMin(previous.min, p), pointwiseMax(previous.max, p))
+        }
+        captions = bounds.map { group, box in
+            EmbeddingGroupCaption(title: "\(group.model) (\(group.dims)D)", center: (box.min + box.max) / 2)
+        }.sorted { $0.center.x < $1.center.x }
     }
 }
 
@@ -29,12 +39,7 @@ struct PassageMap {
             ? VisiblePassages(overview.points.filter { !$0.isTool }) : nil
         unembeddedSessions = max(0, overview.totalSessions - all.sessionCount)
         invalidCount = overview.invalidCount
-        // The same group order as the horizontal layout on the canvas.
-        var groupPositions: [EmbeddingSpaceGroup: Float] = [:]
-        for point in overview.points {
-            groupPositions[point.group] = min(groupPositions[point.group] ?? point.position.x, point.position.x)
-        }
-        groups = groupPositions.keys.sorted { groupPositions[$0]! < groupPositions[$1]! }
+        groups = Set(overview.points.map(\.group)).sorted { ($0.model, $0.dims) < ($1.model, $1.dims) }
         errors = overview.groupErrors
     }
 }
@@ -161,7 +166,7 @@ public struct EmbeddingSpacePageView: View {
             Divider()
             ZStack(alignment: .topTrailing) {
                 EmbeddingCanvasView(points: visible?.points ?? [], revision: revision, fitRequest: fitRequest,
-                                    selectedID: selectedID, handsEnabled: hands, onDisableHands: { hands = false },
+                                    captions: (map?.groups.count ?? 0) > 1 ? visible?.captions ?? [] : [], selectedID: selectedID, handsEnabled: hands, onDisableHands: { hands = false },
                                     onSelect: { select($0); notice = nil })
                 if let visible, visible.points.isEmpty {
                     ContentUnavailableView("No visible passages", systemImage: "circle.dotted",
