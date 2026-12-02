@@ -12,7 +12,7 @@ final class EmbeddingSpaceBenchmarkTests: XCTestCase {
     @MainActor
     func testReleaseOverviewAndOrbit() async throws {
         let env = ProcessInfo.processInfo.environment
-        let path = try XCTUnwrapOrSkip(env["AV_SPACE_BENCH_DB"])
+        guard let path = env["AV_SPACE_BENCH_DB"] else { throw XCTSkip("Opt-in release benchmark") }
         guard URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
                 != URL(fileURLWithPath: VaultDatabase.defaultDatabasePath()).standardizedFileURL.resolvingSymlinksInPath(),
               FileManager.default.fileExists(atPath: path) else {
@@ -36,6 +36,7 @@ final class EmbeddingSpaceBenchmarkTests: XCTestCase {
         print("AVBENCH rows=\(points.count) sessions=\(overview.totalSessions) data_s=\(dataSeconds) first_frame_s=\(firstFrame) additional_peak_MiB=\(Double(peakRSS()-baselineRSS)/1048576)")
         guard env["AV_SPACE_BENCH_ORBIT"] == "1" else { return }
 
+        guard !points.isEmpty else { throw XCTSkip("Orbit requires an indexed archive.") }
         let hands = env["AV_SPACE_BENCH_HANDS"] == "1"
         let tracker = hands ? VisionHandTracker() : nil
         var visionFrames = 0
@@ -72,11 +73,6 @@ final class EmbeddingSpaceBenchmarkTests: XCTestCase {
         XCTAssertFalse(detailTimes.isEmpty)
         if hands { XCTAssertGreaterThan(visionFrames, 0) }
         print("AVBENCH hands=\(hands) vision_frames=\(visionFrames) frames=\(frames.count) frame_p95_ms=\(p95(frames)) pick_detail_p95_ms=\(p95(detailTimes)) additional_peak_MiB=\(Double(peakRSS()-baselineRSS)/1048576)")
-    }
-
-    private func XCTUnwrapOrSkip(_ path: String?) throws -> String {
-        guard let path else { throw XCTSkip("Opt-in release benchmark") }
-        return path
     }
 
     private func p95(_ values: [Double]) -> Double {
