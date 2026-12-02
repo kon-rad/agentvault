@@ -110,9 +110,9 @@ public struct EmbeddingSpacePageView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(map.groups.map { "\($0.model) (\($0.dims)D)" }.joined(separator: "   •   "))
                             .font(.headline).textSelection(.enabled)
-                        Text("\(visible.points.count.formatted()) passages in \(visible.sessionCount.formatted()) sessions")
+                        Text("\(countLabel(visible.points.count, "passage")) in \(countLabel(visible.sessionCount, "session"))")
                         if map.unembeddedSessions > 0 {
-                            Text("\(map.unembeddedSessions.formatted()) sessions without vectors")
+                            Text("\(countLabel(map.unembeddedSessions, "session")) without vectors")
                                 .foregroundStyle(.secondary)
                         }
                     }.font(.caption)
@@ -126,7 +126,14 @@ public struct EmbeddingSpacePageView: View {
                         Text("No indexed tool passages").font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                Toggle("Hands", isOn: $hands).toggleStyle(.switch).disabled(!hands && visible?.points.isEmpty != false)
+                HStack(spacing: 5) {
+                    Text("Hands").accessibilityHidden(true)
+                    Toggle("Hands", isOn: $hands)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .accessibilityLabel("Hands")
+                        .disabled(!hands && visible?.points.isEmpty != false)
+                }
                 Button("Fit all") { fitRequest &+= 1 }.disabled(visible?.points.isEmpty != false)
             }
             .padding(.horizontal).padding(.vertical, 8)
@@ -156,7 +163,7 @@ public struct EmbeddingSpacePageView: View {
                     }.padding(.horizontal)
                 }
                 if map.invalidCount > 0 {
-                    Text("\(map.invalidCount) invalid vectors skipped")
+                    Text("\(countLabel(map.invalidCount, "invalid vector")) skipped")
                         .font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
                 }
             }
@@ -244,6 +251,10 @@ public struct EmbeddingSpacePageView: View {
                 Button("Retry") { detailRetry &+= 1 }
             } else { ProgressView("Loading passage…").controlSize(.small) }
         }
+    }
+
+    private func countLabel(_ count: Int, _ noun: String) -> String {
+        "\(count.formatted()) \(noun)\(count == 1 ? "" : "s")"
     }
 
     private func color(_ harness: String) -> Color {
