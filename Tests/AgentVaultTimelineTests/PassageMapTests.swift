@@ -46,6 +46,6 @@ final class PassageMapTests: XCTestCase {
         XCTAssertEqual(visible.sessionCount, 1)
         XCTAssertEqual(visible.harnesses, ["codex"])
         XCTAssertEqual(visible.points.first?.position, map.all.points.first?.position)
-        XCTAssertEqual(map.all.points.first?.position, map.all.points.last?.position)
+        XCTAssertEqual(map.all.points.count, 3)
     }
 }

@@ -289,6 +289,59 @@ public final class VaultDatabase: Sendable {
             """)
         }
 
+        migrator.registerMigration("v6_cosine_umap_graph") { db in
+            // Each row persists the slot and revision of one vector space. Updates to
+            // titles, payloads and event metadata can reuse the graph and its layout.
+            try db.execute(sql: """
+            CREATE TABLE passage_graph_groups (
+                id INTEGER PRIMARY KEY,
+                model TEXT NOT NULL, dims INTEGER NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0,
+                fitted_revision INTEGER, valid_count INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(model, dims)
+            );
+            CREATE TABLE passage_graph_points (
+                embedding_id INTEGER PRIMARY KEY REFERENCES event_embeddings(id) ON DELETE CASCADE ON UPDATE CASCADE,
+                group_id INTEGER NOT NULL REFERENCES passage_graph_groups(id),
+                x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL,
+                neighbors BLOB NOT NULL
+            );
+            CREATE INDEX passage_graph_points_group ON passage_graph_points(group_id);
+            INSERT INTO passage_graph_groups(model,dims)
+            SELECT DISTINCT model,dims FROM event_embeddings ORDER BY model,dims;
+            CREATE TRIGGER passage_graph_insert AFTER INSERT ON event_embeddings BEGIN
+                INSERT INTO passage_graph_groups(model,dims) VALUES(NEW.model, NEW.dims)
+                ON CONFLICT(model,dims) DO UPDATE SET revision=revision+1;
+            END;
+            CREATE TRIGGER passage_graph_delete AFTER DELETE ON event_embeddings BEGIN
+                UPDATE passage_graph_groups SET revision=revision+1
+                WHERE model=OLD.model AND dims=OLD.dims;
+            END;
+            CREATE TRIGGER passage_graph_update AFTER UPDATE OF id, model, dims, vector ON event_embeddings
+            WHEN OLD.id != NEW.id OR OLD.model != NEW.model OR OLD.dims != NEW.dims OR OLD.vector != NEW.vector
+            BEGIN
+                UPDATE passage_graph_groups SET revision=revision+1
+                WHERE model=OLD.model AND dims=OLD.dims AND (model!=NEW.model OR dims!=NEW.dims);
+                INSERT INTO passage_graph_groups(model,dims) VALUES(NEW.model, NEW.dims)
+                ON CONFLICT(model,dims) DO UPDATE SET revision=revision+1;
+            END;
+            """)
+            // SQLite REPLACE can delete a conflicting row without firing its delete
+            // trigger. Mark a displaced model/dimension group before the conflict.
+            for operation in ["INSERT", "UPDATE OF id,event_id,chunk_index,model,dims"] {
+                let suffix = operation == "INSERT" ? "insert" : "update"
+                try db.execute(sql: """
+                CREATE TRIGGER passage_graph_replace_\(suffix) BEFORE \(operation) ON event_embeddings BEGIN
+                    UPDATE passage_graph_groups SET revision=revision+1 WHERE (model,dims) IN (
+                        SELECT model,dims FROM event_embeddings
+                        WHERE (id=NEW.id OR (event_id=NEW.event_id AND chunk_index=NEW.chunk_index AND model=NEW.model))
+                          AND (model!=NEW.model OR dims!=NEW.dims)
+                    );
+                END;
+                """)
+            }
+        }
+
         return migrator
     }
 }

@@ -8,6 +8,8 @@ struct EmbeddingCanvasView: View {
     let fitRequest: Int
     let captions: [EmbeddingGroupCaption]
     let selectedID: Int64?
+    let neighborIDs: [Int64]
+    let comparedID: Int64?
     let handsEnabled: Bool
     let onDisableHands: () -> Void
     let onSelect: ([Int64]) -> Void
@@ -17,7 +19,7 @@ struct EmbeddingCanvasView: View {
         GeometryReader { geometry in
             ZStack(alignment: .bottomTrailing) {
                 PassageSurface(points: points, revision: revision, fitRequest: fitRequest, captions: captions, selectedID: selectedID,
-                               tracker: tracker, handsEnabled: handsEnabled, onDisableHands: onDisableHands,
+                               neighborIDs: neighborIDs, comparedID: comparedID, tracker: tracker, handsEnabled: handsEnabled, onDisableHands: onDisableHands,
                                onSelect: onSelect)
                     .accessibilityLabel("Three-dimensional passage map")
                 if handsEnabled {
@@ -51,6 +53,8 @@ private struct PassageSurface: NSViewRepresentable {
     let fitRequest: Int
     let captions: [EmbeddingGroupCaption]
     let selectedID: Int64?
+    let neighborIDs: [Int64]
+    let comparedID: Int64?
     let tracker: VisionHandTracker
     let handsEnabled: Bool
     let onDisableHands: () -> Void
@@ -73,6 +77,8 @@ private struct PassageSurface: NSViewRepresentable {
             if handsEnabled { onDisableHands() }
         }
         view.selectedID = selectedID
+        view.neighborIDs = neighborIDs
+        view.comparedID = comparedID
         if context.coordinator.revision != revision {
             context.coordinator.revision = revision
             view.replacePoints(points)

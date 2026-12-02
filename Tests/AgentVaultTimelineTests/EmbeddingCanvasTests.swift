@@ -32,6 +32,26 @@ final class EmbeddingCanvasTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectedConnectionsUseOnlyVisibleInstanceIndices() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
+        let view = EmbeddingMetalView(frame: CGRect(x: 0, y: 0, width: 240, height: 160), device: device)
+        let a = EmbeddingCanvasPoint(id: 20, position: .zero, harness: "codex")
+        let b = EmbeddingCanvasPoint(id: 40, position: SIMD3(1, 0, 0), harness: "hermes")
+        let c = EmbeddingCanvasPoint(id: 80, position: SIMD3(0, 1, 0), harness: "hermes")
+        view.replacePoints([a, b, c])
+        view.selectedID = a.id
+        view.neighborIDs = [b.id, c.id]
+        XCTAssertEqual(view.visibleNeighborIndices(), [1, 2])
+        try view.renderOffscreenAndWait()
+        view.replacePoints([c, a])
+        XCTAssertEqual(view.visibleNeighborIndices(), [0])
+        view.comparedID = c.id
+        try view.renderOffscreenAndWait()
+        view.replacePoints([c])
+        XCTAssertEqual(view.visibleNeighborIndices(), [])
+    }
+
+    @MainActor
     func testMetalHandAndMousePickSamePointAndRefreshKeepsCamera() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
         let bounds = CGRect(x: 0, y: 0, width: 320, height: 200)
