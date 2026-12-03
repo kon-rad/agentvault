@@ -1,5 +1,11 @@
 import Foundation
 
+public struct VoiceAudioFrame: Sendable {
+    public let recognitionSamples: [Float]
+    public let capturedSamples: [Float]
+    public let reachedPause: Bool
+}
+
 /// Bounded passive monitoring with 300 ms pre-roll. Only utterance audio leaves this buffer.
 /// Timing follows audio samples rather than wall-clock scheduling on the microphone thread.
 public struct VoiceActivityBuffer: Sendable {
@@ -17,6 +23,13 @@ public struct VoiceActivityBuffer: Sendable {
     public init(autoStop: Bool = true, silenceTimeout: Double = 1.4) {
         self.autoStop = autoStop
         self.silenceTimeout = min(max(silenceTimeout, 0.5), 5)
+    }
+
+    /// Recognition sees the entire stream; only saved command audio passes the volume gate.
+    public mutating func process(_ samples: [Float], rms: Float) -> VoiceAudioFrame {
+        let captured = append(samples, rms: rms)
+        return VoiceAudioFrame(recognitionSamples: samples, capturedSamples: captured,
+                               reachedPause: takeSilenceStop())
     }
 
     public mutating func append(_ samples: [Float], rms: Float) -> [Float] {
@@ -48,6 +61,14 @@ public struct VoiceActivityBuffer: Sendable {
             pendingStop = true
         }
         return samples
+    }
+
+    /// Speech recognition can confirm quiet speech that the acoustic gate missed.
+    public mutating func recognizeSpeech() {
+        hasDetectedSpeech = true
+        silentSeconds = 0
+        didStop = false
+        pendingStop = false
     }
 
     public mutating func takeSilenceStop() -> Bool {

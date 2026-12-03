@@ -1,13 +1,18 @@
 import XCTest
+import ArgoSpeech
 import AgentVaultCore
 @testable import AgentVaultApp
 
 /// Used only on the main actor; callbacks simulate the real audio thread's events.
 private final class TestMicrophone: VoiceCaptureDevice, @unchecked Sendable {
     var starts = 0
+    var noAudioCaptured = false
     var cancels = 0
     var onSilence: (@Sendable () -> Void)?
     var autoStops: [Bool] = []
+    var onPCM: (@Sendable ([Float], Int) -> Void)?
+    var recognizedSpeechCount = 0
+    func recognizeSpeech() { recognizedSpeechCount += 1 }
     func start(autoStopOnSilence: Bool, silenceTimeoutSeconds: Double,
                onLevel: @escaping @Sendable (Float) -> Void,
                onPCMChunk: (@Sendable ([Float], Int) -> Void)?,
@@ -15,8 +20,10 @@ private final class TestMicrophone: VoiceCaptureDevice, @unchecked Sendable {
         starts += 1
         autoStops.append(autoStopOnSilence)
         onSilence = onSilenceAutoStop
+        onPCM = onPCMChunk
     }
     func stop() throws -> RecordedAudioCapture {
+        if noAudioCaptured { throw VoiceAudioRecorderError.noAudioCaptured }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         try Data().write(to: url)
         return RecordedAudioCapture(wavURL: url, durationMs: 1000, sampleCount: 16000)
@@ -178,5 +185,114 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertFalse(controller.isVoiceEnabled)
         XCTAssertEqual(mic.starts, 1)
         XCTAssertEqual(mic.autoStops, [false])
+    }
+}
+
+private actor PreviewSpeechStream: SpeechStream {
+    nonisolated let results: AsyncThrowingStream<SpeechResult, Error>
+    nonisolated let output: AsyncThrowingStream<SpeechResult, Error>.Continuation
+    var received: [Float] = []
+    init() {
+        let channel = AsyncThrowingStream<SpeechResult, Error>.makeStream()
+        results = channel.stream
+        output = channel.continuation
+    }
+    func feed(samples: [Float], sampleRate: Int) async throws { received += samples }
+    func finish() async throws { output.finish() }
+    nonisolated func words(_ text: String) {
+        output.yield(SpeechResult(rawText: text, correctedText: text, engineID: "preview", modelRevision: "test"))
+    }
+}
+
+extension VoiceControllerTests {
+    func testLiveWordsAppearBeforeModelAndPauseSendsExactlyOnce() async throws {
+        let state = AppState(database: try .inMemory(), automaticallySync: false)
+        let mic = TestMicrophone()
+        let stream = PreviewSpeechStream()
+        var sent: [String] = []
+        let controller = VoiceController(appState: state, recorder: mic, microphonePermission: { true },
+            pauseTimeout: .milliseconds(180), streamFactory: { _, _ in stream },
+            transcribe: { _, _, _ in XCTFail("Recognized words should not require batch STT"); return self.transcript() },
+            translate: { text, _, _ in
+                sent.append(text)
+                return VoiceLLMTranslationResult(response: .init(commands: [.navigateTab(tab: .timeline)], summary: "Timeline"), rawJSON: "{}", latencyMs: 0)
+            })
+        defer { controller.cancelRecording() }
+        controller.toggleRecording()
+        try await waitUntil { mic.starts == 1 }
+        // Silence without recognized words cannot send a command.
+        mic.onSilence?()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(sent.isEmpty)
+        for value in [Float(0.001), 0.002, 0.003] { mic.onPCM?([value], 16_000) }
+        try await Task.sleep(for: .milliseconds(20))
+        let received = await stream.received
+        XCTAssertEqual(received, [0.001, 0.002, 0.003])
+        stream.words("show")
+        try await waitUntil { controller.liveTranscript == "show" }
+        XCTAssertTrue(sent.isEmpty)
+        try await Task.sleep(for: .milliseconds(110))
+        stream.words("show the timeline")
+        try await waitUntil { controller.liveTranscript == "show the timeline" }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(sent.isEmpty, "New words must extend the pause deadline")
+        try await waitUntil { mic.starts == 2 }
+        XCTAssertEqual(sent, ["show the timeline"])
+        XCTAssertEqual(controller.lastSubmittedTranscript, "show the timeline")
+        XCTAssertEqual(state.selectedTab, .timeline)
+        XCTAssertTrue(controller.isVoiceEnabled)
+        XCTAssertGreaterThan(mic.recognizedSpeechCount, 0)
+    }
+
+    func testRecognizedWordsSubmitEvenWhenQuietWAVCaptureIsEmpty() async throws {
+        let state = AppState(database: try .inMemory(), automaticallySync: false)
+        let mic = TestMicrophone()
+        mic.noAudioCaptured = true
+        let stream = PreviewSpeechStream()
+        var sent: [String] = []
+        let controller = VoiceController(appState: state, recorder: mic, microphonePermission: { true },
+            pauseTimeout: .milliseconds(50), streamFactory: { _, _ in stream },
+            translate: { text, _, _ in
+                sent.append(text)
+                return VoiceLLMTranslationResult(response: .init(commands: [.navigateTab(tab: .search)], summary: "Search"), rawJSON: "{}", latencyMs: 0)
+            })
+        defer { controller.cancelRecording() }
+        controller.toggleRecording()
+        try await waitUntil { mic.starts == 1 }
+        stream.words("search")
+        try await waitUntil { mic.starts == 2 }
+        XCTAssertEqual(sent, ["search"])
+        XCTAssertEqual(state.selectedTab, .search)
+    }
+
+    func testTurningOffCancelsPendingTranscriptPause() async throws {
+        let state = AppState(database: try .inMemory(), automaticallySync: false)
+        let mic = TestMicrophone()
+        let stream = PreviewSpeechStream()
+        var sent = 0
+        let controller = VoiceController(appState: state, recorder: mic, microphonePermission: { true },
+            pauseTimeout: .milliseconds(80), streamFactory: { _, _ in stream },
+            translate: { _, _, _ in sent += 1; throw VoiceLLMError.emptyContent })
+        controller.toggleRecording()
+        try await waitUntil { mic.starts == 1 }
+        stream.words("search")
+        try await waitUntil { controller.liveTranscript == "search" }
+        controller.cancelRecording()
+        try await Task.sleep(for: .milliseconds(130))
+        XCTAssertEqual(sent, 0)
+        XCTAssertEqual(controller.phase, .idle)
+    }
+
+    func testLiveRecognitionFailureIsVisibleAndStopsInsteadOfPretendingToListen() async throws {
+        let state = AppState(database: try .inMemory(), automaticallySync: false)
+        let mic = TestMicrophone()
+        let stream = PreviewSpeechStream()
+        let controller = VoiceController(appState: state, recorder: mic, microphonePermission: { true }, streamFactory: { _, _ in stream })
+        controller.toggleRecording()
+        try await waitUntil { mic.starts == 1 }
+        stream.output.finish(throwing: VoiceSTTError.speechRecognizerUnavailable)
+        try await waitUntil { !controller.isVoiceEnabled }
+        guard case .failed(let error) = controller.phase else { return XCTFail("Expected visible recognition failure") }
+        XCTAssertTrue(error.contains("Speech recognition failed"))
     }
 }
