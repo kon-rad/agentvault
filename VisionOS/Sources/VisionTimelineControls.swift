@@ -14,14 +14,16 @@ struct VisionTimelineControls: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Picker("Window", selection: Binding(get: { timeline.isCustomWindow ? "custom" : timeline.playback.preset.rawValue }, set: {
-                    if let preset = TimelineWindowPreset(rawValue: $0) { timeline.applyPreset(preset); reload() }
-                })) {
-                    ForEach(TimelineWindowPreset.allCases) { Text($0.rawValue).tag($0.rawValue) }
-                    if timeline.isCustomWindow { Text("Custom").tag("custom") }
+                Text("Time window").font(.caption)
+                ForEach(TimelineWindowPreset.allCases) { preset in
+                    Button(presetLabel(preset)) { timeline.applyPreset(preset); reload() }
+                        .buttonStyle(.bordered)
+                        .tint(!timeline.isCustomWindow && timeline.playback.preset == preset ? .accentColor : .secondary)
+                        .fixedSize()
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 300)
+                Spacer(minLength: 0)
+            }
+            HStack {
                 Button("Custom", systemImage: "calendar.badge.clock") {
                     start = Date(timeIntervalSince1970: Double(timeline.playback.windowStart))
                     end = Date(timeIntervalSince1970: Double(timeline.playback.windowEnd))
@@ -60,15 +62,21 @@ struct VisionTimelineControls: View {
                     }
                 }
                 Spacer()
-                Menu("Harnesses") {
-                    ForEach(HarnessKind.allCases, id: \.self) { harness in
-                        Toggle(harness.displayName, isOn: Binding(get: { timeline.enabledHarnesses.contains(harness.rawValue) }, set: {
-                            if $0 { timeline.enabledHarnesses.insert(harness.rawValue) }
-                            else { timeline.enabledHarnesses.remove(harness.rawValue) }
+            }
+            ScrollView(.horizontal) {
+                HStack {
+                    Text("Harnesses").font(.caption)
+                    ForEach(timeline.availableHarnesses, id: \.self) { harness in
+                        Toggle(HarnessKind(rawValue: harness)?.displayName ?? harness, isOn: Binding(get: { timeline.enabledHarnesses.contains(harness) }, set: {
+                            if $0 { timeline.enabledHarnesses.insert(harness) }
+                            else { timeline.enabledHarnesses.remove(harness) }
                         }))
+                        .toggleStyle(.button)
+                        .fixedSize()
                     }
                 }
             }
+            .scrollIndicators(.hidden)
             HStack {
                 Button {
                     timeline.playback.togglePlay()
@@ -118,6 +126,17 @@ struct VisionTimelineControls: View {
         }
     }
 
+    private func presetLabel(_ preset: TimelineWindowPreset) -> String {
+        switch preset {
+        case .min15: "15 minutes"
+        case .hour1: "1 hour"
+        case .hour6: "6 hours"
+        case .hour24: "24 hours"
+        case .days7: "7 days"
+        case .days30: "30 days"
+        }
+    }
+
     private func filterButton(_ title: String, color: Color, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label { Text(title) } icon: { Circle().fill(color).frame(width: 7, height: 7) }
@@ -126,7 +145,7 @@ struct VisionTimelineControls: View {
         }
         .buttonStyle(.bordered)
         .tint(selected ? color : .secondary)
-        .controlSize(.small)
+        .fixedSize()
     }
 
     private func timestamp(_ value: Double) -> String {
@@ -136,6 +155,8 @@ struct VisionTimelineControls: View {
 
 /// A real interactive timeline in the main window, using the same snapshot as immersion.
 struct VisionTimelinePreview: View {
+    @Environment(\.openWindow) private var openWindow
+    @State private var transcriptOpenTask: Task<Void, Never>?
     @ObservedObject var state: VisionAppState
     @State private var scene = TimelineRealityScene()
     @State private var placement = Entity()
@@ -159,6 +180,7 @@ struct VisionTimelinePreview: View {
                 .font(.caption2).padding(6).background(.regularMaterial, in: Capsule())
                 .allowsHitTesting(false)
         }
+        .onDisappear { transcriptOpenTask?.cancel() }
         .onChange(of: interaction.isManipulating) { _, active in
             if !active && pendingGeometryUpdate { updateGeometry() }
         }
@@ -182,8 +204,17 @@ struct VisionTimelinePreview: View {
         let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
         let timestamp = state.timeline.playback.windowStart + Int64(fraction * state.timeline.playback.duration)
         state.selectTimelineSession(key: component.sessionKey, near: timestamp)
+        scheduleTranscript(component.sessionKey)
         let location = value.convert(value.location3D, from: .local, to: interaction.root)
         if interaction.shouldFocus(target: component.sessionId, point: location) { interaction.focus(on: location) }
+    }
+
+    private func scheduleTranscript(_ key: String) {
+        transcriptOpenTask?.cancel()
+        transcriptOpenTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
+            openWindow(id: "session-transcript", value: key)
+        }
     }
 
     private func updateGeometry() {

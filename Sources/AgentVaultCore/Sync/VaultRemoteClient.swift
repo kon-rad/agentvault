@@ -537,6 +537,13 @@ public final class VaultRemoteClient: Sendable {
         return try JSONDecoder().decode(SearchResponse.self, from: data)
     }
 
+    public func translateVoice(transcript: String, context: VoiceContextSnapshot) async throws -> VoiceLLMTranslationResult {
+        let body = try JSONEncoder().encode(VaultVoiceTranslationRequest(transcript: transcript, context: context))
+        let (data, _) = try await performRequest(method: "POST", pathAndQuery: "/v1/voice/translate",
+            body: body, contentType: "application/json")
+        return try JSONDecoder().decode(VoiceLLMTranslationResult.self, from: data)
+    }
+
     public func postVoiceInteraction(_ record: VoiceInteractionRecord) async throws {
         let body = try JSONEncoder().encode(record)
         _ = try await performRequest(

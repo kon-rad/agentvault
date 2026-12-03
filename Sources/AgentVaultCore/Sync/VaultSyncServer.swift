@@ -16,6 +16,7 @@ public final class VaultSyncServer: @unchecked Sendable {
         public var tailscaleHost: String?
         public var pairingFileURL: URL
         public var snapshotCacheDirectory: URL
+        public var voiceConfig: VoiceConfig?
         public var advertiseBonjour: Bool
 
         public init(
@@ -24,7 +25,8 @@ public final class VaultSyncServer: @unchecked Sendable {
             tailscaleHost: String? = VaultSyncConstants.defaultTailscaleHost,
             pairingFileURL: URL = VaultDatabase.defaultDirectoryURL().appendingPathComponent("sync-pairing.json"),
             snapshotCacheDirectory: URL = FileManager.default.temporaryDirectory.appendingPathComponent("agentvault-sync-cache", isDirectory: true),
-            advertiseBonjour: Bool = true
+            advertiseBonjour: Bool = true,
+            voiceConfig: VoiceConfig? = nil
         ) {
             self.port = port
             self.defaultWindowDays = defaultWindowDays
@@ -32,6 +34,7 @@ public final class VaultSyncServer: @unchecked Sendable {
             self.pairingFileURL = pairingFileURL
             self.snapshotCacheDirectory = snapshotCacheDirectory
             self.advertiseBonjour = advertiseBonjour
+            self.voiceConfig = voiceConfig
         }
     }
 
@@ -334,6 +337,21 @@ public final class VaultSyncServer: @unchecked Sendable {
             return handleEmbeddingGraph()
         case ("POST", "/v1/search"):
             return await handleSearch(req)
+        case ("POST", "/v1/voice/translate"):
+            guard req.body.count <= 65536,
+                  let request = try? JSONDecoder().decode(VaultVoiceTranslationRequest.self, from: req.body),
+                  !request.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  request.transcript.count <= 8000 else {
+                return .error(400, "A voice transcript of 1 to 8000 characters is required")
+            }
+            do {
+                let result = try await VoiceLLMClient(config: config.voiceConfig ?? VaultConfig.load().voice)
+                    .translate(transcript: request.transcript, context: request.context)
+                return .json(result)
+            } catch {
+                // Upstream errors may contain private endpoint details or response bodies.
+                return .error(502, "Mac voice model unavailable. Check Voice settings on the Mac.")
+            }
         case ("POST", "/v1/voice-interactions"):
             return handleVoiceInteraction(req)
         default:

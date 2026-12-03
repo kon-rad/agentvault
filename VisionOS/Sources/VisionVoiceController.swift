@@ -20,7 +20,10 @@ public final class VisionVoiceController: ObservableObject {
     private var activeSpeechStream: (any SpeechStream)?
     private var streamTask: Task<Void, Never>?
     private var latestStreamedText: String = ""
-    private var isStarting = false
+    @Published public private(set) var isStarting = false
+    private struct PCMChunk: Sendable { let samples: [Float]; let rate: Int }
+    private var audioContinuation: AsyncStream<PCMChunk>.Continuation?
+    private var audioFeedTask: Task<Void, Never>?
     private var undoState: UndoSnapshot?
 
     private struct UndoSnapshot {
@@ -98,20 +101,32 @@ public final class VisionVoiceController: ObservableObject {
                             }
                         }
                     } catch {
-                        // The captured WAV remains available for batch transcription.
+                        self?.latestStreamedText = ""
+                        self?.bannerText = "Live captions unavailable. Finish speaking to transcribe the recording."
                     }
                 }
             }
 
             let pcmHandler: (@Sendable ([Float], Int) -> Void)?
             if let stream = activeSpeechStream {
-                pcmHandler = { samples, sampleRate in
-                    Task {
-                        try? await stream.feed(samples: samples, sampleRate: sampleRate)
+                let channel = AsyncStream<PCMChunk>.makeStream(bufferingPolicy: .bufferingNewest(256))
+                audioContinuation = channel.continuation
+                audioFeedTask = Task { [weak self] in
+                    do {
+                        for await frame in channel.stream {
+                            try await stream.feed(samples: frame.samples, sampleRate: frame.rate)
+                        }
+                    } catch {
+                        self?.latestStreamedText = ""
+                        self?.bannerText = "Live captions interrupted. Finish speaking to use recorded audio."
                     }
+                }
+                pcmHandler = { samples, rate in
+                    channel.continuation.yield(PCMChunk(samples: samples, rate: rate))
                 }
             } else {
                 pcmHandler = nil
+                bannerText = "Live captions unavailable. Words appear after you finish speaking."
             }
 
             do {
@@ -132,6 +147,10 @@ public final class VisionVoiceController: ObservableObject {
                 )
                 isRecording = true
             } catch {
+                audioContinuation?.finish()
+                audioFeedTask?.cancel()
+                audioContinuation = nil
+                audioFeedTask = nil
                 if let stream = activeSpeechStream {
                     try? await stream.finish()
                 }
@@ -155,6 +174,10 @@ public final class VisionVoiceController: ObservableObject {
             let sttStart = Date()
             var transcript = latestStreamedText.trimmingCharacters(in: .whitespacesAndNewlines)
 
+            audioContinuation?.finish()
+            await audioFeedTask?.value
+            audioContinuation = nil
+            audioFeedTask = nil
             if let stream = activeSpeechStream {
                 do {
                     try await stream.finish()
@@ -204,7 +227,7 @@ public final class VisionVoiceController: ObservableObject {
     public func executeTranscript(_ transcript: String, audioDurationMs: Int = 0, sttLatencyMs: Int = 0) async {
         guard let state = appState else { return }
         let context = VoiceContextSnapshot(
-            activeTab: state.selectedTab.rawValue.lowercased(),
+            activeTab: state.isImmersiveOpen && state.activeSpatialScene == .timeline ? "timeline" : state.selectedTab.rawValue.lowercased(),
             availableHarnesses: state.availableHarnesses,
             availableMachines: [],
             machineDisplayNames: state.vaultConfig.machines,
@@ -212,9 +235,8 @@ public final class VisionVoiceController: ObservableObject {
             availableModels: []
         )
 
-        let client = VoiceLLMClient(config: state.vaultConfig.voice)
         do {
-            let translation = try await client.translate(transcript: transcript, context: context, allowFastPath: true)
+            let translation = try await state.translateVoice(transcript: transcript, context: context)
             let appliedCount = apply(commands: translation.response.commands, to: state)
             let summary = translation.response.summary.isEmpty
                 ? "Applied \(appliedCount) command(s)"
@@ -319,6 +341,7 @@ public final class VisionVoiceController: ObservableObject {
 
             case .setGlobalHarness(let harness):
                 state.harnessFilter = harness
+                state.timeline.enabledHarnesses = harness == "all" ? Set(state.timeline.availableHarnesses) : [harness]
                 state.reloadLocalState()
                 applied += 1
 

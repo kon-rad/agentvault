@@ -5,6 +5,8 @@ import AgentVaultTimeline
 
 /// Room-scale archive with gaze-targeted system manipulation and stable floating controls.
 struct ImmersiveVaultView: View {
+    @Environment(\.openWindow) private var openWindow
+    @State private var transcriptOpenTask: Task<Void, Never>?
     @ObservedObject var state: VisionAppState
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
 
@@ -56,6 +58,7 @@ struct ImmersiveVaultView: View {
             loadSpatialScenes()
         }
         .onDisappear {
+            transcriptOpenTask?.cancel()
             interaction.stop()
             playback.pause()
             state.isImmersiveOpen = false
@@ -123,6 +126,14 @@ struct ImmersiveVaultView: View {
         interaction.registerTargets(in: timelineScene.rootEntity)
     }
 
+    private func scheduleTranscript(_ key: String) {
+        transcriptOpenTask?.cancel()
+        transcriptOpenTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
+            openWindow(id: "session-transcript", value: key)
+        }
+    }
+
     // MARK: - Selection & Hand Actions
 
     private func handleSpatialTap(_ value: EntityTargetValue<SpatialTapGesture.Value>) {
@@ -131,6 +142,7 @@ struct ImmersiveVaultView: View {
             let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
             state.selectTimelineSession(key: comp.sessionKey,
                 near: playback.windowStart + Int64(fraction * playback.duration))
+            scheduleTranscript(comp.sessionKey)
             let location = value.convert(value.location3D, from: .local, to: interaction.root)
             if interaction.shouldFocus(target: comp.sessionId, point: location) { interaction.focus(on: location) }
             return
@@ -169,23 +181,7 @@ struct ImmersiveVaultView: View {
 
             Divider().frame(height: 22)
 
-            Button {
-                state.voiceController.toggleRecording()
-            } label: {
-                Label(
-                    state.voiceController.isRecording ? "Listening..." : "Voice",
-                    systemImage: state.voiceController.isRecording ? "waveform.circle.fill" : "mic.fill"
-                )
-            }
-            .buttonStyle(.bordered)
-            .tint(state.voiceController.isRecording ? .red : .accentColor)
-
-            if state.voiceController.canUndo {
-                Button("Undo") {
-                    state.voiceController.undoLastCommand()
-                }
-                .buttonStyle(.bordered)
-            }
+            VisionVoiceFeedback(controller: state.voiceController)
 
             Button {
                 state.resetSpatialTransform()
@@ -207,7 +203,7 @@ struct ImmersiveVaultView: View {
             VisionTimelineControls(timeline: state.timeline) {
                 state.reloadTimeline()
             }
-            .frame(width: 1050)
+            .frame(width: 1320)
         }
         }
         .padding(.horizontal, 20)
@@ -254,8 +250,7 @@ struct ImmersiveVaultView: View {
                     }
                 }
                 Button("Open Full Transcript in 2D") {
-                    state.openTranscript(sessionKey: session.key, seq: state.selectedTimelineEvent?.seq)
-                    state.pendingImmersiveTransition = false
+                    openWindow(id: "session-transcript", value: session.key)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -303,7 +298,7 @@ struct ImmersiveVaultView: View {
                     }
                 }
                 Button("Open Session in 2D") {
-                    state.openTranscript(sessionKey: passage.sessionKey)
+                    openWindow(id: "session-transcript", value: passage.sessionKey)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)

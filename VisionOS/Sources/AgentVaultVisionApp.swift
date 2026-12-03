@@ -14,11 +14,21 @@ struct AgentVaultVisionApp: App {
     var body: some SwiftUI.Scene {
         WindowGroup(id: "main") {
             SpatialShellView(state: state)
+                .frame(minWidth: 1180, minHeight: 850)
                 .onChange(of: state.immersionChoice) { _, choice in
                     immersionStyle = choice == .mixed ? .mixed : .progressive
                 }
         }
-        .defaultSize(width: 1180, height: 780)
+        .defaultSize(width: 1320, height: 940)
+
+        WindowGroup(id: "session-transcript", for: String.self) { $sessionKey in
+            if let sessionKey {
+                TranscriptColumnView(state: state, sessionKey: sessionKey)
+                    .id(sessionKey)
+            }
+        }
+        .defaultSize(width: 560, height: 900)
+        .windowResizability(.contentMinSize)
 
         ImmersiveSpace(id: "spatial-vault") {
             ImmersiveVaultView(state: state)

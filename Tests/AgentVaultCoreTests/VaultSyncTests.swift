@@ -6,6 +6,43 @@ import GRDB
 
 @Suite("Vision Pro Companion Sync (P1)")
 struct VaultSyncTests {
+    @Test("Voice translation is authenticated and runs on the paired Mac without exporting model credentials")
+    func pairedVoiceTranslation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let server = VaultSyncServer(db: try VaultDatabase.inMemory(), config: .init(
+            port: 0, tailscaleHost: nil, pairingFileURL: directory.appendingPathComponent("pairing.json"),
+            snapshotCacheDirectory: directory, advertiseBonjour: false,
+            voiceConfig: VoiceConfig(llmEndpoint: URL(string: "http://127.0.0.1:9/private-fixture")!, llmApiKey: "fixture-private-key", llmTimeoutSeconds: 1)))
+        try server.start()
+        defer { server.stop() }
+        let context = VoiceContextSnapshot(activeTab: "timeline")
+        let client = VaultRemoteClient(endpoint: .init(host: "127.0.0.1", tailscaleHost: nil,
+            port: server.actualPort, token: server.pairingPayload.token))
+        let result = try await client.translateVoice(transcript: "pause", context: context)
+        do {
+            _ = try await client.translateVoice(transcript: "Show only yesterday's error sessions", context: context)
+            Issue.record("Unavailable model unexpectedly succeeded")
+        } catch VaultRemoteClient.ClientError.serverError(let code, let message) {
+            #expect(code == 502)
+            #expect(message.contains("Mac voice model unavailable"))
+            #expect(!message.contains("private-fixture"))
+            #expect(!message.contains("fixture-private-key"))
+        }
+        #expect(result.usedFastPath)
+        #expect(result.response.commands == [.timelinePlayback(action: "pause", speed: nil, autoSkipIdle: nil)])
+        let unauthorized = VaultRemoteClient(endpoint: .init(host: "127.0.0.1", tailscaleHost: nil,
+            port: server.actualPort, token: "invalid"))
+        do {
+            _ = try await unauthorized.translateVoice(transcript: "pause", context: context)
+            Issue.record("Unauthenticated voice translation was accepted")
+        } catch VaultRemoteClient.ClientError.unauthorized { }
+        do {
+            _ = try await client.translateVoice(transcript: String(repeating: "x", count: 8001), context: context)
+            Issue.record("Oversized transcript was accepted")
+        } catch VaultRemoteClient.ClientError.serverError(let code, _) { #expect(code == 400) }
+    }
+
     @Test("A remote endpoint only contacts the configured Mac and explicit fallback")
     func endpointHasNoSharedMachineFallback() {
         let endpoint = VaultRemoteEndpoint(host: "studio.local", token: "test-token")

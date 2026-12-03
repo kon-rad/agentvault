@@ -331,7 +331,7 @@ public final class VisionAppState: ObservableObject {
         timelineTask = Task {
             timelineRemoteError = nil
             // Initialize the six-hour window from the actual cached data first.
-            await timeline.reload(db: db, harness: harnessFilter)
+            await timeline.reload(db: db, harness: "all")
             guard fetchRemote, let client = remoteClient else { return }
             let start = timeline.playback.windowStart
             let end = timeline.playback.windowEnd
@@ -339,7 +339,7 @@ public final class VisionAppState: ObservableObject {
             do {
                 try await client.pullTimelineWindow(start: start, end: end, into: database)
                 guard !Task.isCancelled else { return }
-                await timeline.reload(db: database, harness: harnessFilter)
+                await timeline.reload(db: database, harness: "all")
             } catch is CancellationError {
                 return
             } catch {
@@ -380,12 +380,13 @@ public final class VisionAppState: ObservableObject {
         }) ?? ([], [])
 
         self.availableHarnesses = fetched.1
+        timeline.registerHarnesses(fetched.1)
         self.sessions = fetched.0
         if selectedSessionKey == nil {
             selectedSessionKey = sessions.first?.key
         }
         refreshDashboard()
-        Task { await timeline.reload(db: db, harness: harnessFilter) }
+        Task { await timeline.reload(db: db, harness: "all") }
     }
 
     public func refreshDashboard() {
@@ -395,6 +396,32 @@ public final class VisionAppState: ObservableObject {
             let snap = try? await engine.loadDashboard(range: range, checkEmbeddingServer: false)
             self.dashboardSnapshot = snap
         }
+    }
+
+    public func loadTranscriptColumn(_ model: TranscriptColumnModel) async {
+        let database = db
+        let client = remoteClient
+        let cached: TranscriptColumnModel.Loader = { key in
+            try await database.dbPool.read { sql in
+                try EventRecord.fetchAll(sql, sql: "SELECT * FROM events WHERE session_key = ? AND active = 1 ORDER BY seq ASC", arguments: [key])
+            }
+        }
+        let remote: TranscriptColumnModel.Loader?
+        if let client {
+            remote = { key in try await client.fetchAllSessionEvents(sessionKey: key, cacheInto: database) }
+        } else { remote = nil }
+        await model.reload(cache: cached, remote: remote)
+    }
+
+    public func translateVoice(transcript: String, context: VoiceContextSnapshot) async throws -> VoiceLLMTranslationResult {
+        if let fast = VoiceFastPath.match(transcript: transcript, activeTab: context.activeTab) {
+            return VoiceLLMTranslationResult(response: fast,
+                rawJSON: String(decoding: try JSONEncoder().encode(fast), as: UTF8.self), latencyMs: 0, usedFastPath: true)
+        }
+        if let client = remoteClient {
+            return try await client.translateVoice(transcript: transcript, context: context)
+        }
+        return try await VoiceLLMClient(config: vaultConfig.voice).translate(transcript: transcript, context: context)
     }
 
     public func openTranscript(sessionKey: String, seq: Int? = nil) {
