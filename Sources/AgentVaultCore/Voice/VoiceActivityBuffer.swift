@@ -20,7 +20,7 @@ public struct VoiceActivityBuffer: Sendable {
     private let silenceTimeout: Double
     private let preRollLimit = 4_800
 
-    public init(autoStop: Bool = true, silenceTimeout: Double = 1.4) {
+    public init(autoStop: Bool = true, silenceTimeout: Double = VoiceConfig.defaultSilenceTimeoutSeconds) {
         self.autoStop = autoStop
         self.silenceTimeout = min(max(silenceTimeout, 0.5), 5)
     }

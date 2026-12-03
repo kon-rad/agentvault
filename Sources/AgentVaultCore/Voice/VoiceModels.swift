@@ -341,6 +341,14 @@ public enum VoiceSessionPhase: Equatable, Sendable {
         return false
     }
 
+    /// Processing excludes passive listening, unlike the broader busy/interaction lock.
+    public var isProcessing: Bool {
+        switch self {
+        case .transcribing, .thinking: return true
+        default: return false
+        }
+    }
+
     public var isBusy: Bool {
         switch self {
         case .recording, .transcribing, .thinking: return true

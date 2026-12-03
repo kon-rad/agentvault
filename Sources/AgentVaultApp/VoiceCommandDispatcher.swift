@@ -341,7 +341,7 @@ final class VoiceController: ObservableObject {
              try await VoiceSTTBridge.transcribe(wavURL: $0, config: $1, profile: $2)
          },
          translate: @escaping (String, VoiceConfig, VoiceContextSnapshot) async throws -> VoiceLLMTranslationResult = {
-             try await VoiceLLMClient(config: $1).translate(transcript: $0, context: $2)
+             try await VoiceCommandTurnProcessor(config: $1).process(VoiceTurnInput(transcript: $0, context: $2))
          }) {
         self.recorder = recorder
         self.microphonePermission = microphonePermission
@@ -547,7 +547,7 @@ final class VoiceController: ObservableObject {
     private func scheduleTranscriptPause(turn: UUID) {
         guard isVoiceEnabled, !isPushToTalkActive else { return }
         transcriptPauseTask?.cancel()
-        let delay = pauseTimeout ?? .seconds(appState?.vaultConfig.voice.silenceTimeoutSeconds ?? 1.4)
+        let delay = pauseTimeout ?? .seconds(appState?.vaultConfig.voice.silenceTimeoutSeconds ?? VoiceConfig.defaultSilenceTimeoutSeconds)
         let sleep = pauseSleep
         transcriptPauseTask = Task { [weak self] in
             do {

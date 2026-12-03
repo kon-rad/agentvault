@@ -165,44 +165,50 @@ struct VoiceFeedbackOverlay: View {
     }
 
     private func transcriptPanel(level: Float, status: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                VoiceWaveformBars(level: level, color: .red)
-                    .frame(width: 28, height: 18)
-                Text("Live voice transcript").font(.callout.weight(.semibold))
-                Spacer()
-                if controller.phase.isBusy { ProgressView().controlSize(.small) }
-                if controller.phase.isRecording && !controller.liveTranscript.isEmpty {
-                    Button("Send now") { controller.stopAndProcess() }
-                        .controlSize(.small)
+        HStack(spacing: 10) {
+            if controller.phase.isRecording {
+                VoiceListeningOrb()
+                    .help(status)
+            } else if controller.phase.isProcessing {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel("Processing voice input")
+            } else {
+                Image(systemName: "mic").foregroundStyle(.secondary)
+                    .help(status)
+            }
+
+            Text(controller.liveTranscript.isEmpty
+                 ? (controller.isStartingRecording ? "Starting voice…" : "Listening…")
+                 : controller.liveTranscript)
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(controller.liveTranscript.isEmpty ? status : controller.liveTranscript)
+                .accessibilityIdentifier("voice-live-transcript")
+                .accessibilityHint(status)
+
+            if controller.phase.isRecording && !controller.liveTranscript.isEmpty {
+                Button { controller.stopAndProcess() } label: {
+                    Image(systemName: "arrow.up")
                 }
-                Button("Turn Off") { controller.cancelRecording() }
-                    .controlSize(.small)
+                .help("Send now")
+                .accessibilityLabel("Send voice input now")
+                .controlSize(.small)
             }
-
-            ScrollView {
-                Text(controller.liveTranscript.isEmpty ? "Speak to see your words here…" : controller.liveTranscript)
-                    .font(.body)
-                    .foregroundStyle(controller.liveTranscript.isEmpty ? .secondary : .primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("voice-live-transcript")
+            Button { controller.cancelRecording() } label: {
+                Image(systemName: "xmark")
             }
-            .frame(height: 64)
-
-            Text(status)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("voice-recognition-status")
-            if controller.liveTranscript.isEmpty && !controller.lastSubmittedTranscript.isEmpty {
-                Text("Last sent: \(controller.lastSubmittedTranscript)")
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-            }
+            .help("Turn voice off")
+            .accessibilityLabel("Turn voice off")
+            .controlSize(.small)
         }
-        .padding(14)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .frame(maxWidth: 560)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.red.opacity(0.45), lineWidth: 1))
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.red.opacity(0.45), lineWidth: 1))
         .shadow(color: Color.black.opacity(0.18), radius: 12, y: 4)
     }
 
@@ -453,5 +459,20 @@ private struct VoiceHistoryPopover: View {
         case "undone": return .secondary
         default: return .red
         }
+    }
+}
+
+private struct VoiceListeningOrb: View {
+    @State private var bright = false
+
+    var body: some View {
+        Circle()
+            .fill(.red)
+            .frame(width: 9, height: 9)
+            .opacity(bright ? 1 : 0.25)
+            .shadow(color: .red.opacity(bright ? 0.6 : 0.1), radius: 4)
+            .animation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true), value: bright)
+            .onAppear { bright = true }
+            .accessibilityLabel("Listening")
     }
 }

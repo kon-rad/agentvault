@@ -56,6 +56,7 @@ final class VoiceInteractionStoreTests: XCTestCase {
         let legacyLoaded = VaultConfig.load(from: legacyURL)
         XCTAssertEqual(legacyLoaded.embeddingModel, "nomic-embed-text")
         XCTAssertEqual(legacyLoaded.voice.sttEngine, .appleOnDevice)
+        XCTAssertEqual(legacyLoaded.voice.silenceTimeoutSeconds, 3.0)
         XCTAssertEqual(legacyLoaded.voice.llmProvider, .ollama)
 
         // 2. Full round-trip with voice_stt and voice_llm

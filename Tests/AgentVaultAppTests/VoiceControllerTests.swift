@@ -191,9 +191,11 @@ final class VoiceControllerTests: XCTestCase {
 private actor ControlledPauseClock {
     private var pending: [UUID: CheckedContinuation<Void, Error>] = [:]
     private(set) var requested = 0
+    private(set) var delays: [Duration] = []
     var hasReplacementPause: Bool { requested == 2 && pending.count == 1 }
 
-    func sleep() async throws {
+    func sleep(for delay: Duration? = nil) async throws {
+        if let delay { delays.append(delay) }
         let id = UUID()
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -230,6 +232,35 @@ private actor PreviewSpeechStream: SpeechStream {
 }
 
 extension VoiceControllerTests {
+    func testDefaultLongerPausePreservesFullInputForProcessing() async throws {
+        let state = AppState(database: try .inMemory(), automaticallySync: false)
+        state.vaultConfig.voice = VoiceConfig()
+        let mic = TestMicrophone()
+        let stream = PreviewSpeechStream()
+        let clock = ControlledPauseClock()
+        let fullText = "Show the timeline for the last thirty days and include every session from the current project with all harnesses visible"
+        var submitted = ""
+        let controller = VoiceController(appState: state, recorder: mic, microphonePermission: { true },
+            pauseSleep: { delay in try await clock.sleep(for: delay) }, streamFactory: { _, _ in stream },
+            translate: { text, _, _ in
+                submitted = text
+                return VoiceLLMTranslationResult(response: .init(commands: [.noop], summary: "Checked"), rawJSON: "{}", latencyMs: 0)
+            })
+        defer { controller.cancelRecording(); Task { await clock.fire() } }
+        controller.toggleRecording()
+        try await waitUntil { mic.starts == 1 }
+        stream.words(fullText)
+        try await waitUntil { controller.liveTranscript == fullText }
+        try await waitUntilAsync { await clock.requested == 1 }
+        let delays = await clock.delays
+        XCTAssertEqual(delays, [.seconds(3)])
+        XCTAssertTrue(submitted.isEmpty)
+        await clock.fire()
+        try await waitUntil { mic.starts == 2 }
+        XCTAssertEqual(submitted, fullText)
+        XCTAssertEqual(controller.lastSubmittedTranscript, fullText)
+    }
+
     private func waitUntilAsync(_ predicate: () async -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !(await predicate()) && ContinuousClock.now < deadline {

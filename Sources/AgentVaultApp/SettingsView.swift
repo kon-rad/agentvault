@@ -40,7 +40,7 @@ struct SettingsView: View {
     @State private var voiceSTTRemoteModel: String = "whisper-1"
     @State private var voiceSTTRemoteApiKey: String = ""
     @State private var voiceAutoStopOnSilence: Bool = true
-    @State private var voiceSilenceTimeout: Double = 1.4
+    @State private var voiceSilenceTimeout: Double = VoiceConfig.defaultSilenceTimeoutSeconds
     @State private var appleSTTStatus: AppleSTTAssetStatus = .installed
     @State private var isDownloadingAppleSTT = false
     @State private var parakeetInstalledPath: String?
@@ -893,20 +893,17 @@ struct SettingsView: View {
                 }
 
                 GridRow {
-                    Text("Silence Auto-Stop")
+                    Text("Pause before send")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .frame(width: 130, alignment: .trailing)
                     HStack(spacing: 12) {
-                        Toggle("Auto-stop after silence", isOn: $voiceAutoStopOnSilence)
-                            .toggleStyle(.checkbox)
-                        if voiceAutoStopOnSilence {
-                            Slider(value: $voiceSilenceTimeout, in: 0.8...2.5, step: 0.1)
-                                .frame(width: 140)
-                            Text(String(format: "%.1fs", voiceSilenceTimeout))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
+                        Slider(value: $voiceSilenceTimeout, in: 0.8...5.0, step: 0.1)
+                            .frame(width: 160)
+                            .help("Wait this long after the last recognized words before sending. Push-to-talk sends on release.")
+                        Text(String(format: "%.1fs", voiceSilenceTimeout))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                 }
 
