@@ -491,11 +491,20 @@ struct AgentVaultApp: App {
                         SettingsView(state: state)
                     }
 
-                    VoiceFeedbackOverlay(
-                        controller: state.voiceController,
-                        onOpenSettings: { state.selectedTab = .settings }
-                    )
-                    .padding(.top, 12)
+                }
+                .overlayPreferenceValue(VisualizationBoundsPreference.self) { anchor in
+                    GeometryReader { geometry in
+                        let bounds = anchor.map { geometry[$0] } ?? geometry.frame(in: .local)
+                        VoiceFeedbackOverlay(
+                            controller: state.voiceController,
+                            onOpenSettings: { state.selectedTab = .settings }
+                        )
+                        .frame(maxWidth: min(620, max(0, bounds.width - 32)))
+                        .padding(.top, 16)
+                        .frame(width: bounds.width, height: bounds.height, alignment: .top)
+                        .clipped()
+                        .offset(x: bounds.minX, y: bounds.minY)
+                    }
                 }
             }
             .frame(minWidth: 1100, minHeight: 720)
@@ -517,7 +526,7 @@ private struct AgentVaultMenuBarContent: View {
             bringMainWindowToFront()
         }
 
-        Button(state.voiceController.phase.isRecording ? "Stop Voice Command" : "Voice Command (⌥Space)") {
+        Button(state.voiceController.isVoiceEnabled ? "Turn Voice Off" : "Turn Voice On") {
             bringMainWindowToFront()
             state.voiceController.toggleRecording()
         }

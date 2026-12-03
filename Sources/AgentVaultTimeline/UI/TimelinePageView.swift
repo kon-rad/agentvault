@@ -168,6 +168,8 @@ public struct TimelinePageView: View {
                 }
             }
 
+            .anchorPreference(key: VisualizationBoundsPreference.self, value: .bounds) { $0 }
+
             Divider()
             playbackBar
         }

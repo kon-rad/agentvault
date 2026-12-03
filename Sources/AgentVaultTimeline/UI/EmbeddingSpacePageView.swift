@@ -232,6 +232,7 @@ public struct EmbeddingSpacePageView: View {
                         .padding(12)
                 }
             }
+            .anchorPreference(key: VisualizationBoundsPreference.self, value: .bounds) { $0 }
         }
         .onExitCommand {
             if choosingComparison || comparisonID != nil { endComparison() } else { select([]) }

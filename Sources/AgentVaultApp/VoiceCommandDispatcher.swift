@@ -270,12 +270,34 @@ enum VoiceCommandDispatcher {
 
 // MARK: - App-Wide Voice Controller
 
+/// Injectable microphone boundary so lifecycle tests never open a real input device.
+protocol VoiceCaptureDevice: Sendable {
+    func start(autoStopOnSilence: Bool, silenceTimeoutSeconds: Double,
+               onLevel: @escaping @Sendable (Float) -> Void,
+               onPCMChunk: (@Sendable ([Float], Int) -> Void)?,
+               onSilenceAutoStop: @escaping @Sendable () -> Void) throws
+    func stop() throws -> RecordedAudioCapture
+    func cancel()
+}
+extension VoiceAudioRecorder: VoiceCaptureDevice {}
+
+
 @MainActor
 final class VoiceController: ObservableObject {
     @Published var phase: VoiceSessionPhase = .idle
+    @Published private(set) var isVoiceEnabled = false
+    @Published private(set) var isStartingRecording = false
+    @Published private(set) var feedback: VoiceSessionPhase?
     @Published var recentInteractions: [VoiceInteractionRecord] = []
 
-    private let recorder = VoiceAudioRecorder()
+    private let recorder: any VoiceCaptureDevice
+    private let microphonePermission: () async -> Bool
+    private let liveStreamEnabled: Bool
+    private let transcribe: (URL, VoiceConfig, SpeechContextProfile) async throws -> VoiceTranscriptionResult
+    private let translate: (String, VoiceConfig, VoiceContextSnapshot) async throws -> VoiceLLMTranslationResult
+    private var recordingTask: Task<Void, Never>?
+    private var commandTask: Task<Void, Never>?
+    private var generation = UUID()
     private let interactionStore: VoiceInteractionStore
     private weak var appState: AppState?
 
@@ -292,7 +314,21 @@ final class VoiceController: ObservableObject {
     nonisolated(unsafe) private var keyUpMonitor: Any?
     private var isPushToTalkActive = false
 
-    init(appState: AppState) {
+    init(appState: AppState,
+         recorder: any VoiceCaptureDevice = VoiceAudioRecorder(),
+         microphonePermission: @escaping () async -> Bool = { await VoiceAudioRecorder.requestMicrophonePermission() },
+         liveStreamEnabled: Bool = true,
+         transcribe: @escaping (URL, VoiceConfig, SpeechContextProfile) async throws -> VoiceTranscriptionResult = {
+             try await VoiceSTTBridge.transcribe(wavURL: $0, config: $1, profile: $2)
+         },
+         translate: @escaping (String, VoiceConfig, VoiceContextSnapshot) async throws -> VoiceLLMTranslationResult = {
+             try await VoiceLLMClient(config: $1).translate(transcript: $0, context: $2)
+         }) {
+        self.recorder = recorder
+        self.microphonePermission = microphonePermission
+        self.liveStreamEnabled = liveStreamEnabled
+        self.transcribe = transcribe
+        self.translate = translate
         self.appState = appState
         self.interactionStore = VoiceInteractionStore(db: appState.db)
         refreshHistory()
@@ -301,6 +337,10 @@ final class VoiceController: ObservableObject {
 
     deinit {
         recorder.cancel()
+        recordingTask?.cancel()
+        commandTask?.cancel()
+        streamListenerTask?.cancel()
+        autoDismissTask?.cancel()
         if let m = keyDownMonitor { NSEvent.removeMonitor(m) }
         if let m = keyUpMonitor { NSEvent.removeMonitor(m) }
     }
@@ -310,22 +350,29 @@ final class VoiceController: ObservableObject {
     }
 
     func toggleRecording() {
-        if phase.isRecording {
-            stopAndProcess()
-        } else if !phase.isBusy {
-            startRecording(autoStopOnSilence: appState?.vaultConfig.voice.autoStopOnSilence ?? true)
+        if isVoiceEnabled || isStartingRecording || phase.isRecording || phase.isBusy {
+            cancelRecording()
+        } else {
+            feedback = nil
+            isVoiceEnabled = true
+            startRecording(autoStopOnSilence: true)
         }
     }
 
     func startRecording(autoStopOnSilence: Bool) {
-        guard let state = appState else { return }
-        autoDismissTask?.cancel()
+        guard let state = appState, !isStartingRecording, !phase.isRecording else { return }
+        generation = UUID()
+        let turn = generation
+        isStartingRecording = true
         latestStreamedResult = nil
 
-        Task { [weak self] in
+        recordingTask = Task { [weak self] in
             guard let self else { return }
-            let granted = await VoiceAudioRecorder.requestMicrophonePermission()
+            let granted = await self.microphonePermission()
+            guard self.generation == turn, !Task.isCancelled else { return }
             guard granted else {
+                self.isStartingRecording = false
+                self.isVoiceEnabled = false
                 self.phase = .failed(error: VoiceAudioRecorderError.permissionDenied.localizedDescription)
                 return
             }
@@ -339,14 +386,19 @@ final class VoiceController: ObservableObject {
             )
 
             // Optionally start Apple On-Device live streaming for partial captions in the HUD
-            let stream = await VoiceSTTBridge.startLiveStreamIfSupported(config: voiceCfg, profile: profile)
+            let stream = self.liveStreamEnabled
+                ? await VoiceSTTBridge.startLiveStreamIfSupported(config: voiceCfg, profile: profile) : nil
+            guard self.generation == turn, !Task.isCancelled else {
+                try? await stream?.finish()
+                return
+            }
             self.activeSpeechStream = stream
             if let stream {
                 self.streamListenerTask = Task { [weak self] in
                     do {
                         for try await partial in stream.results {
                             await MainActor.run {
-                                guard let self else { return }
+                                guard let self, self.generation == turn else { return }
                                 self.latestStreamedResult = partial
                                 if case .recording(let lvl, _) = self.phase {
                                     self.phase = .recording(level: lvl, partial: partial.correctedText)
@@ -371,48 +423,68 @@ final class VoiceController: ObservableObject {
             }
 
             do {
+                self.isStartingRecording = false
                 self.phase = .recording(level: 0.0, partial: "")
                 try self.recorder.start(
                     autoStopOnSilence: autoStopOnSilence,
                     silenceTimeoutSeconds: voiceCfg.silenceTimeoutSeconds,
                     onLevel: { [weak self] level in
                         Task { @MainActor in
-                            guard let self, case .recording(_, let partial) = self.phase else { return }
+                            guard let self, self.generation == turn,
+                                  case .recording(_, let partial) = self.phase else { return }
+                            if level > 0.21 { self.feedback = nil }
                             self.phase = .recording(level: level, partial: partial)
                         }
                     },
                     onPCMChunk: pcmHandler,
                     onSilenceAutoStop: { [weak self] in
                         Task { @MainActor in
-                            guard let self, self.phase.isRecording, !self.isPushToTalkActive else { return }
+                            guard let self, self.generation == turn, self.phase.isRecording,
+                                  !self.isPushToTalkActive else { return }
                             self.stopAndProcess()
                         }
                     }
                 )
             } catch {
-                await self.cleanupStream()
+                self.cleanupStream()
+                self.isStartingRecording = false
+                self.isVoiceEnabled = false
                 self.phase = .failed(error: error.localizedDescription)
             }
         }
     }
 
     func cancelRecording() {
+        generation = UUID()
+        isVoiceEnabled = false
+        isStartingRecording = false
         isPushToTalkActive = false
+        recordingTask?.cancel()
+        commandTask?.cancel()
+        autoDismissTask?.cancel()
         recorder.cancel()
-        Task { await cleanupStream() }
+        let stream = activeSpeechStream
+        cleanupStream()
+        Task { try? await stream?.finish() }
+        feedback = nil
         phase = .idle
     }
 
     func stopAndProcess() {
         guard let state = appState, phase.isRecording else { return }
+        let turn = generation
         isPushToTalkActive = false
+        feedback = nil
 
         let capture: RecordedAudioCapture
         do {
             capture = try recorder.stop()
         } catch {
-            Task { await cleanupStream() }
+            let stream = activeSpeechStream
+            cleanupStream()
+            Task { try? await stream?.finish() }
             phase = .failed(error: error.localizedDescription)
+            finishTurn(turn)
             return
         }
 
@@ -435,8 +507,11 @@ final class VoiceController: ObservableObject {
             machineAliases: state.vaultConfig.machines
         )
 
-        Task {
-            defer { try? FileManager.default.removeItem(at: capture.wavURL) }
+        commandTask = Task {
+            defer {
+                try? FileManager.default.removeItem(at: capture.wavURL)
+                finishTurn(turn)
+            }
 
             // 1. Speech-to-Text
             let sttStart = Date()
@@ -446,8 +521,9 @@ final class VoiceController: ObservableObject {
                     try? await stream.finish()
                     try? await Task.sleep(for: .milliseconds(80))
                 }
+                guard generation == turn, !Task.isCancelled else { return }
                 let streamed = latestStreamedResult
-                await cleanupStream()
+                cleanupStream()
 
                 if let streamed, !streamed.correctedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let ms = Int(Date().timeIntervalSince(sttStart) * 1000)
@@ -459,14 +535,11 @@ final class VoiceController: ObservableObject {
                         latencyMs: ms
                     )
                 } else {
-                    sttResult = try await VoiceSTTBridge.transcribe(
-                        wavURL: capture.wavURL,
-                        config: voiceCfg,
-                        profile: profile
-                    )
+                    sttResult = try await transcribe(capture.wavURL, voiceCfg, profile)
                 }
             } catch {
-                await cleanupStream()
+                guard generation == turn, !Task.isCancelled else { return }
+                cleanupStream()
                 let rec = VoiceInteractionRecord(
                     activeTab: activeTabName,
                     audioDurationMs: capture.durationMs,
@@ -487,14 +560,12 @@ final class VoiceController: ObservableObject {
                 return
             }
 
+            guard generation == turn, !Task.isCancelled else { return }
             // 2. LLM Command Translation
             phase = .thinking(transcript: sttResult.correctedText)
-            let client = VoiceLLMClient(config: voiceCfg)
             do {
-                let translation = try await client.translate(
-                    transcript: sttResult.correctedText,
-                    context: context
-                )
+                let translation = try await translate(sttResult.correctedText, voiceCfg, context)
+                guard generation == turn, !Task.isCancelled else { return }
                 let response = translation.response
                 let commandsJSON = (try? JSONEncoder().encode(response.commands))
                     .flatMap { String(data: $0, encoding: .utf8) }
@@ -562,8 +633,8 @@ final class VoiceController: ObservableObject {
                     interactionId: interactionId,
                     rawJson: translation.rawJSON
                 )
-                scheduleAutoDismiss()
             } catch {
+                guard generation == turn, !Task.isCancelled else { return }
                 let status: VoiceInteractionStatus = (error is VoiceValidationError) ? .parseError : .llmError
                 let rec = VoiceInteractionRecord(
                     activeTab: activeTabName,
@@ -595,14 +666,30 @@ final class VoiceController: ObservableObject {
         }
         lastUndoSnapshot = nil
         lastUndoInteractionId = nil
-        phase = .idle
+        dismissBanner()
     }
 
     func dismissBanner() {
         autoDismissTask?.cancel()
-        if !phase.isBusy {
+        feedback = nil
+        if !phase.isBusy && !phase.isRecording && !isStartingRecording {
             phase = .idle
         }
+    }
+
+    /// Retain the result while the next utterance is armed, without delaying capture.
+    private func finishTurn(_ turn: UUID) {
+        guard generation == turn else { return }
+        feedback = phase
+        scheduleAutoDismiss()
+        if isVoiceEnabled {
+            startRecording(autoStopOnSilence: true)
+        }
+    }
+
+    var displayPhase: VoiceSessionPhase {
+        if case .recording(_, let partial) = phase, partial.isEmpty, let feedback { return feedback }
+        return phase
     }
 
     var canUndo: Bool {
@@ -615,14 +702,13 @@ final class VoiceController: ObservableObject {
             try? await Task.sleep(for: .seconds(4.5))
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                if case .applied = self?.phase {
-                    self?.phase = .idle
-                }
+                self?.feedback = nil
+                if case .applied = self?.phase { self?.phase = .idle }
             }
         }
     }
 
-    private func cleanupStream() async {
+    private func cleanupStream() {
         streamListenerTask?.cancel()
         streamListenerTask = nil
         activeSpeechStream = nil
@@ -637,7 +723,7 @@ final class VoiceController: ObservableObject {
 
             // ⌥Space -> Push-to-Talk (hold to record, release to process)
             if event.keyCode == 49 && mods == [.option] {
-                if !event.isARepeat && !self.phase.isBusy {
+                if !event.isARepeat && !self.isVoiceEnabled && !self.isStartingRecording && !self.phase.isBusy && !self.phase.isRecording {
                     self.isPushToTalkActive = true
                     self.startRecording(autoStopOnSilence: false)
                 }
@@ -651,7 +737,7 @@ final class VoiceController: ObservableObject {
             }
 
             // Escape cancels active recording
-            if event.keyCode == 53 && self.phase.isRecording {
+            if event.keyCode == 53 && (self.isVoiceEnabled || self.isStartingRecording || self.phase.isRecording || self.phase.isBusy) {
                 self.cancelRecording()
                 return nil
             }
@@ -665,6 +751,8 @@ final class VoiceController: ObservableObject {
                 self.isPushToTalkActive = false
                 if self.phase.isRecording {
                     self.stopAndProcess()
+                } else if self.isStartingRecording {
+                    self.cancelRecording()
                 }
                 return nil
             }
