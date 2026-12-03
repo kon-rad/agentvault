@@ -540,6 +540,8 @@ struct VisionSettingsTab: View {
     @State private var tailscaleInput: String = ""
     @State private var portInput: String = "\(VaultSyncConstants.defaultPort)"
     @State private var codeInput: String = ""
+    @State private var useManualAddress = false
+    @State private var selectedMacID: String?
 
     var body: some View {
         NavigationStack {
@@ -565,18 +567,40 @@ struct VisionSettingsTab: View {
                         }
                         .disabled(state.isSyncing)
                     } else {
-                        if !state.discoveredHosts.isEmpty {
+                        Text("Connect to your Mac on the same Wi-Fi. Internet and Tailscale are not required.")
+                            .font(.callout)
+                        if state.discoveredHosts.isEmpty {
+                            Text(state.discoveryStatus.message)
+                                .foregroundStyle(.secondary)
+                        } else {
                             ForEach(state.discoveredHosts) { host in
-                                Button("Use Discovered Mac: \(host.name) (\(host.host):\(host.port))") {
-                                    hostInput = host.host
-                                    portInput = "\(host.port)"
+                                Button {
+                                    selectMac(host)
+                                } label: {
+                                    Label("\(host.name) (\(host.host):\(host.port))",
+                                          systemImage: selectedMacID == host.id && !useManualAddress ? "checkmark.circle.fill" : "desktopcomputer")
                                 }
                             }
                         }
-                        TextField("Mac Host or IP (LAN / Tailscale)", text: $hostInput)
-                        TextField("Tailscale Fallback IP", text: $tailscaleInput)
-                        TextField("Port", text: $portInput)
-                        TextField("6-Digit Pairing Code (from macOS Settings)", text: $codeInput)
+                        Button("Find Macs Again") { state.startBonjourDiscovery() }
+                            .disabled(state.isSyncing)
+                        Toggle("Enter Mac address manually", isOn: $useManualAddress)
+                            .disabled(state.isSyncing)
+                        if useManualAddress {
+                            TextField("Mac address (for example, my-mac.local)", text: $hostInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            TextField("Port", text: $portInput)
+                            TextField("Tailscale fallback (optional)", text: $tailscaleInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        } else if selectedMacID != nil {
+                            LabeledContent("Selected Mac", value: "\(hostInput):\(portInput)")
+                        }
+                        TextField("Six-digit code from AgentVault Settings on your Mac", text: $codeInput)
+                        if state.isSyncing {
+                            ProgressView(state.syncStatusText)
+                        }
                         Button("Pair & Sync") {
                             let port = UInt16(portInput) ?? VaultSyncConstants.defaultPort
                             Task {
@@ -589,7 +613,10 @@ struct VisionSettingsTab: View {
                             }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(codeInput.filter(\.isNumber).count < 6 || state.isSyncing)
+                        .disabled(codeInput.filter(\.isNumber).count != 6 || state.isSyncing ||
+                                  hostInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  UInt16(portInput) == nil || UInt16(portInput) == 0 ||
+                                  (!useManualAddress && !state.discoveredHosts.contains { $0.id == selectedMacID }))
                     }
 
                     if let err = state.lastSyncError {
@@ -611,6 +638,23 @@ struct VisionSettingsTab: View {
                 }
             }
             .navigationTitle("Settings & Pairing")
+            .onAppear { selectOnlyMacIfAvailable() }
+            .onChange(of: state.discoveredHosts) { _, _ in selectOnlyMacIfAvailable() }
         }
+    }
+
+    private func selectMac(_ host: DiscoveredVaultHost) {
+        selectedMacID = host.id
+        hostInput = host.host
+        portInput = "\(host.port)"
+        useManualAddress = false
+    }
+
+    private func selectOnlyMacIfAvailable() {
+        guard !useManualAddress else { return }
+        if let selectedMacID, state.discoveredHosts.contains(where: { $0.id == selectedMacID }) { return }
+        selectedMacID = nil
+        hostInput = ""
+        if state.discoveredHosts.count == 1, let onlyMac = state.discoveredHosts.first { selectMac(onlyMac) }
     }
 }
