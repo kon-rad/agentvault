@@ -54,18 +54,26 @@ public struct VaultConfig: Sendable, Equatable {
             return cfg
         }
 
+        var readEmbeddingKeys = true
+        var sawMode = false
         for rawLine in content.split(separator: "\n", omittingEmptySubsequences: true) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
             guard let colonIdx = line.firstIndex(of: ":") else { continue }
             let key = String(line[..<colonIdx]).trimmingCharacters(in: .whitespaces)
             var val = String(line[line.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
+            if rawLine.first?.isWhitespace == false {
+                // Accept legacy top-level scalar keys and only the embedding mapping.
+                readEmbeddingKeys = !val.isEmpty || key == "embedding"
+            }
+            guard readEmbeddingKeys else { continue }
             if (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) {
                 val = String(val.dropFirst().dropLast())
             }
             switch key {
             case "mode":
                 if let m = EmbeddingDeploymentMode(rawValue: val.lowercased()) {
+                    sawMode = true
                     cfg.embeddingMode = m
                 }
             case "endpoint":
@@ -83,7 +91,7 @@ public struct VaultConfig: Sendable, Equatable {
 
         // Infer remote mode if endpoint is non-loopback and mode wasn't explicitly set
         if let host = cfg.embeddingEndpoint.host?.lowercased(),
-           host != "127.0.0.1" && host != "localhost" && host != "::1" && !content.contains("mode:") {
+           host != "127.0.0.1" && host != "localhost" && host != "::1" && !sawMode {
             cfg.embeddingMode = .remote
         }
 

@@ -64,15 +64,20 @@ public final class LocalEmbeddingClient: EmbeddingProvider, Sendable {
         if let embeddings = json["embeddings"] as? [[Double]] {
             return embeddings.map { Self.l2Normalize($0.map(Float.init)) }
         } else if let dataArr = json["data"] as? [[String: Any]] {
-            let sorted = dataArr.sorted { ($0["index"] as? Int ?? 0) < ($1["index"] as? Int ?? 0) }
-            return sorted.compactMap { item in
-                (item["embedding"] as? [Double]).map { Self.l2Normalize($0.map(Float.init)) }
+            let sorted = dataArr.sorted { ($0["index"] as? Int ?? -1) < ($1["index"] as? Int ?? -1) }
+            guard sorted.count == texts.count else { throw URLError(.cannotParseResponse) }
+            return try sorted.enumerated().map { index, item in
+                guard item["index"] as? Int == index, let vector = item["embedding"] as? [Double] else {
+                    throw URLError(.cannotParseResponse)
+                }
+                return Self.l2Normalize(vector.map(Float.init))
             }
         }
         throw NSError(domain: "AgentVault.Embedding", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unrecognized embedding response"])
     }
 
     public static func l2Normalize(_ vec: [Float]) -> [Float] {
+        guard !vec.isEmpty else { return [] }
         var normSq: Float = 0
         vDSP_dotpr(vec, 1, vec, 1, &normSq, vDSP_Length(vec.count))
         let norm = sqrt(normSq)

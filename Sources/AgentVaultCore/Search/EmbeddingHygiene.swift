@@ -8,6 +8,9 @@ public struct EmbeddingChunk: Sendable {
 }
 
 public enum EmbeddingHygiene {
+    /// Increment when the eligibility or cleaning rules change to reconsider old skips.
+    public static let preparationVersion = 1
+
     private static let boilerplateSet: Set<String> = [
         "ok", "okay", "k", "kk", "yes", "no", "yep", "nope", "sure", "thanks", "thank you",
         "thx", "ty", "continue", "go ahead", "proceed", "looks good", "lgtm", "sounds good",

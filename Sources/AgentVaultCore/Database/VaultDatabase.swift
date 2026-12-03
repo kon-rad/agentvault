@@ -342,6 +342,32 @@ public final class VaultDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v8_embedding_progress") { db in
+            try db.execute(sql: """
+            CREATE TABLE embedding_skips (
+                event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+                model TEXT NOT NULL,
+                preparation_version INTEGER NOT NULL,
+                PRIMARY KEY(event_id, model, preparation_version)
+            ) WITHOUT ROWID;
+            CREATE TRIGGER embedding_skip_input_changed
+            AFTER UPDATE OF text, kind, on_active_branch, active ON events
+            WHEN OLD.text IS NOT NEW.text OR OLD.kind IS NOT NEW.kind
+                OR OLD.on_active_branch IS NOT NEW.on_active_branch OR OLD.active IS NOT NEW.active
+            BEGIN
+                DELETE FROM embedding_skips WHERE event_id = NEW.id;
+            END;
+            CREATE TABLE embedding_legacy_review (
+                event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+                model TEXT NOT NULL,
+                PRIMARY KEY(event_id, model)
+            ) WITHOUT ROWID;
+            INSERT INTO embedding_legacy_review SELECT DISTINCT event_id, model FROM event_embeddings;
+            CREATE INDEX embedding_candidates ON events(id)
+                WHERE kind IN ('user', 'assistant') AND on_active_branch = 1 AND active = 1;
+            """)
+        }
+
         return migrator
     }
 }
