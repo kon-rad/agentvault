@@ -10,6 +10,7 @@ public final class NativeSpatialInteractionController: ObservableObject {
     public let root = Entity()
     private let policy = SpatialScenePosePolicy()
     private var lastPose = SpatialScenePose()
+    private var taps = SpatialTapSequence()
     private var subscriptions: [EventSubscription] = []
     private let grabRail: ModelEntity
 
@@ -29,7 +30,10 @@ public final class NativeSpatialInteractionController: ObservableObject {
         subscriptions.forEach { $0.cancel() }
         subscriptions.removeAll()
         if #available(visionOS 26.0, *) {
-            var manipulation = ManipulationComponent()
+            let grabShape = ShapeResource.generateBox(width: 1.05, height: 0.09, depth: 0.09)
+                .offsetBy(translation: grabRail.position)
+            ManipulationComponent.configureEntity(root, collisionShapes: [grabShape])
+            var manipulation = root.components[ManipulationComponent.self] ?? ManipulationComponent()
             manipulation.releaseBehavior = .stay
             manipulation.dynamics.inertia = .zero
             // A single hand pans without rolling text. Both hands rotate and scale.
@@ -75,6 +79,10 @@ public final class NativeSpatialInteractionController: ObservableObject {
             candidate = current.parent
         }
         return false
+    }
+
+    public func shouldFocus(target: String, point: SIMD3<Float>) -> Bool {
+        taps.isDoubleTap(target: target, point: point, timestamp: ProcessInfo.processInfo.systemUptime)
     }
 
     public func reset() {

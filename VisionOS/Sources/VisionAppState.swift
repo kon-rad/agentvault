@@ -193,7 +193,7 @@ public final class VisionAppState: ObservableObject {
         do {
             let payload = try await VaultRemoteClient.pair(host: host, port: port, code: code)
             let ep = VaultRemoteEndpoint(
-                host: host.trimmingCharacters(in: .whitespacesAndNewlines),
+                host: payload.preferredConnectionHost(fallback: host.trimmingCharacters(in: .whitespacesAndNewlines)),
                 tailscaleHost: tailscaleHost,
                 port: payload.port,
                 token: payload.token

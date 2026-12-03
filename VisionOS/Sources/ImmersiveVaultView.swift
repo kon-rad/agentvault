@@ -46,12 +46,7 @@ struct ImmersiveVaultView: View {
                 spatialInspectorCard
             }
         }
-        .gesture(
-            SpatialTapGesture(count: 2).targetedToAnyEntity()
-                .onEnded { handleSpatialTap($0, focus: true) }
-                .exclusively(before: SpatialTapGesture().targetedToAnyEntity()
-                    .onEnded { handleSpatialTap($0) })
-        )
+        .gesture(SpatialTapGesture().targetedToAnyEntity().onEnded { handleSpatialTap($0) })
         .modifier(TargetedArchiveGestureFallback(controller: interaction))
         .onChange(of: interaction.isManipulating) { _, active in
             if !active && pendingGeometryUpdate { updateTimelineGeometry() }
@@ -130,13 +125,14 @@ struct ImmersiveVaultView: View {
 
     // MARK: - Selection & Hand Actions
 
-    private func handleSpatialTap(_ value: EntityTargetValue<SpatialTapGesture.Value>, focus: Bool = false) {
+    private func handleSpatialTap(_ value: EntityTargetValue<SpatialTapGesture.Value>) {
         if let comp = value.entity.components[TimelineSessionComponent.self] {
             let point = value.convert(value.location3D, from: .local, to: timelineScene.rootEntity)
             let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
             state.selectTimelineSession(key: comp.sessionKey,
                 near: playback.windowStart + Int64(fraction * playback.duration))
-            if focus { interaction.focus(on: value.convert(value.location3D, from: .local, to: interaction.root)) }
+            let location = value.convert(value.location3D, from: .local, to: interaction.root)
+            if interaction.shouldFocus(target: comp.sessionId, point: location) { interaction.focus(on: location) }
             return
         }
 
@@ -144,7 +140,8 @@ struct ImmersiveVaultView: View {
             let localPt = value.convert(value.location3D, from: .local, to: embeddingScene.rootEntity)
             if let hit = embeddingScene.nearestPassage(to: localPt) {
                 state.selectSpatialPassage(embeddingId: hit.id)
-                if focus { interaction.focus(on: value.convert(value.location3D, from: .local, to: interaction.root)) }
+                let location = value.convert(value.location3D, from: .local, to: interaction.root)
+                if interaction.shouldFocus(target: "passage-\(hit.id)", point: location) { interaction.focus(on: location) }
                 embeddingScene.highlightSelection(
                     embeddingId: hit.id,
                     neighbors: state.selectedSpatialNeighbors

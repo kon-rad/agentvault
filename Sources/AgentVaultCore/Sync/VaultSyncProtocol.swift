@@ -51,6 +51,7 @@ public struct VaultSyncPairRequest: Codable, Sendable {
 
 public struct VaultSyncPairingPayload: Codable, Sendable, Equatable {
     public let host: String
+    public let localHostname: String?
     public let tailscaleHost: String?
     public let port: UInt16
     public let token: String
@@ -63,15 +64,30 @@ public struct VaultSyncPairingPayload: Codable, Sendable, Equatable {
         port: UInt16,
         token: String,
         shortCode: String,
-        createdAt: Int64
+        createdAt: Int64,
+        localHostname: String? = nil
     ) {
         self.host = host
+        self.localHostname = localHostname
         self.tailscaleHost = tailscaleHost
         self.port = port
         self.token = token
         self.shortCode = shortCode
         self.createdAt = createdAt
     }
+    /// Only the code-authorized pairing response may select a durable .local address.
+    public func preferredConnectionHost(fallback: String) -> String {
+        guard var name = localHostname?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return fallback }
+        if name.hasSuffix(".") { name.removeLast() }
+        guard name.hasSuffix(".local"), name.count <= 253 else { return fallback }
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.allSatisfy({ label in
+            !label.isEmpty && label.count <= 63 && label.first != "-" && label.last != "-" &&
+            label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+        }) else { return fallback }
+        return name
+    }
+
 }
 
 public struct VaultSyncDeltaResponse: Codable, Sendable {
