@@ -27,17 +27,27 @@ public protocol EmbeddingProvider: Sendable {
 
 public final class LocalEmbeddingClient: EmbeddingProvider, Sendable {
     public let config: EmbeddingConfig
+    private let requestTimeout: TimeInterval
     public var modelName: String { config.model }
 
-    public init(config: EmbeddingConfig = VaultConfig.load().embeddingConfig) {
+    public static func forIndexing(config: EmbeddingConfig = VaultConfig.load().embeddingConfig) -> LocalEmbeddingClient {
+        LocalEmbeddingClient(config: config, requestTimeout: 120)
+    }
+
+    public convenience init(config: EmbeddingConfig = VaultConfig.load().embeddingConfig) {
+        self.init(config: config, requestTimeout: 15)
+    }
+
+    private init(config: EmbeddingConfig, requestTimeout: TimeInterval) {
         self.config = config
+        self.requestTimeout = requestTimeout
     }
 
     public func embed(texts: [String]) async throws -> [[Float]] {
         guard !texts.isEmpty else { return [] }
         var request = URLRequest(url: config.endpointURL)
         request.httpMethod = "POST"
-        request.timeoutInterval = 15
+        request.timeoutInterval = requestTimeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let key = config.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")

@@ -34,7 +34,7 @@ public final class SyncEngine: Sendable {
             AntigravityAdapter()
         ],
         redactor: Redactor = Redactor(),
-        embedder: any EmbeddingProvider = LocalEmbeddingClient(),
+        embedder: any EmbeddingProvider = LocalEmbeddingClient.forIndexing(),
         machineId: String = Host.current().localizedName ?? "mac"
     ) {
         self.db = db

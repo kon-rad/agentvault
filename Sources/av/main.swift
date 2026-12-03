@@ -69,7 +69,7 @@ extension AgentVaultCLI {
             let db = try VaultDatabase()
             var cfg = VaultConfig.load().embeddingConfig
             if let model { cfg.model = model }
-            let client = LocalEmbeddingClient(config: cfg)
+            let client = LocalEmbeddingClient.forIndexing(config: cfg)
             let engine = SyncEngine(db: db, embedder: client)
             let showProgress = !json && isatty(STDERR_FILENO) != 0
             let res = try await engine.drainEmbeddings { progress in

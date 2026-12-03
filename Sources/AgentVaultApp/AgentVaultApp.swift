@@ -86,14 +86,14 @@ final class AppState: ObservableObject {
         self.allowsSync = automaticallySync
         let priceCatalog = PriceCatalog.load()
         let loadedConfig = VaultConfig.load()
-        let embedder = LocalEmbeddingClient(config: loadedConfig.embeddingConfig)
+        let embeddingConfig = loadedConfig.embeddingConfig
         self.db = database
         self.prices = priceCatalog
         self.vaultConfig = loadedConfig
         self.analyticsEngine = AnalyticsEngine(db: database, prices: priceCatalog, config: loadedConfig)
         self.sessionDetailStore = SessionDetailStore(db: database, prices: priceCatalog)
-        self.syncEngine = SyncEngine(db: database, embedder: embedder)
-        self.searchEngine = HybridSearchEngine(db: database, embedder: embedder)
+        self.syncEngine = SyncEngine(db: database, embedder: LocalEmbeddingClient.forIndexing(config: embeddingConfig))
+        self.searchEngine = HybridSearchEngine(db: database, embedder: LocalEmbeddingClient(config: embeddingConfig))
 
         // Optional launch arg: --tab overview|sessions|transcripts|search|settings
         let args = CommandLine.arguments
@@ -277,9 +277,9 @@ final class AppState: ObservableObject {
     func updateVaultConfig(_ newConfig: VaultConfig) throws {
         try newConfig.save()
         self.vaultConfig = newConfig
-        let embedder = LocalEmbeddingClient(config: newConfig.embeddingConfig)
-        self.syncEngine = SyncEngine(db: db, embedder: embedder)
-        self.searchEngine = HybridSearchEngine(db: db, embedder: embedder)
+        let embeddingConfig = newConfig.embeddingConfig
+        self.syncEngine = SyncEngine(db: db, embedder: LocalEmbeddingClient.forIndexing(config: embeddingConfig))
+        self.searchEngine = HybridSearchEngine(db: db, embedder: LocalEmbeddingClient(config: embeddingConfig))
         self.analyticsEngine = AnalyticsEngine(db: db, prices: prices, config: newConfig)
     }
 
