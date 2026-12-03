@@ -7,6 +7,7 @@ import AgentVaultTimeline
 struct VisionTimelineControls: View {
     @Bindable var timeline: SpatialTimelineModel
     let reload: () -> Void
+    let textChanged: () -> Void
     @State private var showCustom = false
     @State private var start = Date()
     @State private var end = Date()
@@ -47,9 +48,15 @@ struct VisionTimelineControls: View {
                     timeline.applyPreset(timeline.playback.preset)
                     reload()
                 }
+                Toggle("Text View", isOn: $timeline.textViewEnabled)
+                    .toggleStyle(.button)
+                    .onChange(of: timeline.textViewEnabled) { _, _ in textChanged() }
                 Toggle("Subagents", isOn: $timeline.includeSubagents)
                     .onChange(of: timeline.includeSubagents) { _, _ in reload() }
                 Spacer()
+                if let status = timeline.textViewStatus {
+                    Text(status).font(.caption2).foregroundStyle(.secondary)
+                }
                 Text("\(timeline.visibleSnapshot.sessions.count) sessions · \(timeline.visibleSnapshot.totalEvents) events")
                     .font(.caption.monospacedDigit())
             }
@@ -59,6 +66,7 @@ struct VisionTimelineControls: View {
                     filterButton(category.label, color: Color(red: Double(category.rgb.x), green: Double(category.rgb.y), blue: Double(category.rgb.z)),
                         selected: timeline.enabledCategories.contains(category)) {
                         if !timeline.enabledCategories.insert(category).inserted { timeline.enabledCategories.remove(category) }
+                        textChanged()
                     }
                 }
                 Spacer()
@@ -70,6 +78,7 @@ struct VisionTimelineControls: View {
                         Toggle(HarnessKind(rawValue: harness)?.displayName ?? harness, isOn: Binding(get: { timeline.enabledHarnesses.contains(harness) }, set: {
                             if $0 { timeline.enabledHarnesses.insert(harness) }
                             else { timeline.enabledHarnesses.remove(harness) }
+                            textChanged()
                         }))
                         .toggleStyle(.button)
                         .fixedSize()
@@ -187,6 +196,7 @@ struct VisionTimelinePreview: View {
         .onChange(of: state.spatialResetRevision) { _, _ in interaction.reset() }
         .onChange(of: state.timeline.revision) { _, _ in updateGeometry() }
         .onChange(of: state.timeline.enabledCategories) { _, _ in updateGeometry() }
+        .onChange(of: state.timeline.textRevision) { _, _ in updateGeometry() }
         .onChange(of: state.timeline.enabledHarnesses) { _, _ in updateGeometry() }
         .onChange(of: state.selectedSpatialSession?.key) { _, _ in updateGeometry() }
         .task {
@@ -223,6 +233,7 @@ struct VisionTimelinePreview: View {
         scene.update(snapshot: state.timeline.visibleSnapshot,
             selectedSessionKey: state.selectedSpatialSession?.key,
             enabledCategories: state.timeline.enabledCategories)
+        scene.updateTextPlanes(snapshot: state.timeline.visibleSnapshot, panels: state.timeline.textPanels)
         interaction.registerTargets(in: scene.rootEntity)
     }
 }

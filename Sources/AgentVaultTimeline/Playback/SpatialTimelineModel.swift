@@ -9,6 +9,11 @@ import AgentVaultCore
 public final class SpatialTimelineModel {
     public let playback: TimelinePlayback
     public var includeSubagents = true
+    public var textViewEnabled = false
+    public private(set) var textPanels: [TimelineTextPanel] = []
+    public private(set) var textRevision = 0
+    public private(set) var textViewStatus: String?
+    private var textRequestRevision = 0
     public var enabledCategories = Set(TimelineEventCategory.allCases)
     public private(set) var availableHarnesses = HarnessKind.allCases.map(\.rawValue)
     public var enabledHarnesses = Set(HarnessKind.allCases.map(\.rawValue))
@@ -53,11 +58,14 @@ public final class SpatialTimelineModel {
         setCustomWindow(start: start - 60, end: end + 60)
     }
 
-    public func reload(db: VaultDatabase, harness: String) async {
+    public func reload(db: VaultDatabase, harness: String, remoteClient: VaultRemoteClient? = nil) async {
         requestRevision += 1
         let request = requestRevision
         isLoading = true
         loadError = nil
+        textRequestRevision += 1
+        textPanels = []
+        textRevision += 1
         // Resolve bounds away from the UI actor. Recheck after every suspension.
         let store = TimelineStore(db: db)
         do {
@@ -83,11 +91,74 @@ public final class SpatialTimelineModel {
             sparkline = result.1
             revision += 1
             isLoading = false
+            await refreshTextPanels(db: db, remoteClient: remoteClient)
         } catch {
             guard request == requestRevision else { return }
             loadError = error.localizedDescription
             isLoading = false
         }
+    }
+
+    /// Loads complete text only for the 24 visible events closest to the playhead.
+    public func refreshTextPanels(db: VaultDatabase, remoteClient: VaultRemoteClient? = nil) async {
+        textRequestRevision += 1
+        let request = textRequestRevision
+        textPanels = []
+        textViewStatus = nil
+        textRevision += 1
+        guard textViewEnabled else { return }
+
+        let playhead = Int64(playback.playhead)
+        let candidates = visibleSnapshot.sessions.flatMap { session in
+            session.events.filter { enabledCategories.contains($0.category) }.map { event in
+                (session.key, event)
+            }
+        }
+        .sorted {
+            let left = abs(Double($0.1.ts - playhead))
+            let right = abs(Double($1.1.ts - playhead))
+            return left == right ? $0.1.seq < $1.1.seq : left < right
+        }
+        .prefix(24)
+        let selected = Array(candidates)
+        textViewStatus = selected.isEmpty ? "No events in this window" : "Loading text..."
+        guard !selected.isEmpty else { return }
+        let requests = Dictionary(grouping: selected, by: { $0.0 })
+            .mapValues { $0.map { $0.1.seq } }
+        let store = TimelineStore(db: db)
+        var texts = await Task.detached(priority: .utility) {
+            var result: [String: [Int: String]] = [:]
+            for (sessionKey, sequences) in requests {
+                result[sessionKey] = (try? store.fetchEventTexts(sessionKey: sessionKey, sequences: sequences)) ?? [:]
+            }
+            return result
+        }.value
+        guard request == textRequestRevision, textViewEnabled else { return }
+        if let remoteClient {
+            for (sessionKey, sequences) in requests {
+                let missing = sequences.filter { texts[sessionKey]?[$0] == nil }
+                guard !missing.isEmpty else { continue }
+                do {
+                    let events = try await remoteClient.fetchEventTexts(
+                        sessionKey: sessionKey, sequences: missing, cacheInto: db)
+                    guard request == textRequestRevision, textViewEnabled else { return }
+                    for event in events {
+                        texts[sessionKey, default: [:]][event.seq] = event.text ?? "[No text content]"
+                    }
+                } catch {
+                    guard request == textRequestRevision, textViewEnabled else { return }
+                    // Keep complete cached events visible when the Mac is unavailable.
+                }
+            }
+        }
+        textPanels = selected.compactMap { sessionKey, event in
+            guard let text = texts[sessionKey]?[event.seq] else { return nil }
+            return TimelineTextPanel(sessionKey: sessionKey, seq: event.seq, ts: event.ts,
+                                     category: event.category, toolName: event.toolName, text: text)
+        }
+        let missingCount = selected.count - textPanels.count
+        textViewStatus = missingCount > 0 ? "\(missingCount) full-text events unavailable offline" : nil
+        textRevision += 1
     }
 
     /// Return whether the command needs a new data query. Playback never starts a network fetch.

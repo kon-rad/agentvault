@@ -2,6 +2,7 @@
 import Foundation
 import RealityKit
 import SwiftUI
+import UIKit
 import simd
 import AgentVaultCore
 
@@ -30,6 +31,7 @@ public final class TimelineRealityScene {
 
     public let rootEntity = Entity()
     public let ribbonsEntity = Entity()
+    public let textPlanesEntity = Entity()
     public let playheadEntity: ModelEntity
     public private(set) var currentSnapshot: TimelineSnapshot?
     public private(set) var ribbonPositions: [String: SIMD3<Float>] = [:]
@@ -44,6 +46,7 @@ public final class TimelineRealityScene {
         rootEntity.name = "TimelineSceneRoot"
         ribbonsEntity.name = "TimelineRibbons"
         rootEntity.addChild(ribbonsEntity)
+        rootEntity.addChild(textPlanesEntity)
 
         // Glowing vertical playhead bar
         let barMesh = MeshResource.generateBox(width: 0.006, height: 0.34, depth: 1.4, cornerRadius: 0.002)
@@ -185,6 +188,62 @@ public final class TimelineRealityScene {
             let model = ModelEntity(mesh: mesh, materials: [mat])
             model.name = "EventBars-\(cat.label)"
             ribbonsEntity.addChild(model)
+        }
+    }
+
+    /// Renders a bounded set of complete-text planes perpendicular to the ribbons.
+    public func updateTextPlanes(snapshot: TimelineSnapshot, panels: [TimelineTextPanel]) {
+        textPlanesEntity.children.removeAll()
+        guard !panels.isEmpty else { return }
+        let span = max(Double(snapshot.windowEnd - snapshot.windowStart), 1.0)
+        let width: Float = 0.54
+        let font = UIFont.systemFont(ofSize: 0.022)
+
+        for panel in panels {
+            guard let session = snapshot.sessions.first(where: { $0.key == panel.sessionKey &&
+                $0.events.contains(where: { $0.seq == panel.seq && $0.ts == panel.ts }) }) else { continue }
+            let x = Float(min(max(Double(panel.ts - snapshot.windowStart) / span, 0), 1))
+                * Self.worldWidthMeters - Self.worldWidthMeters * 0.5
+            let content = "\(panel.category.label) #\(panel.seq)\(panel.toolName.map { " · \($0)" } ?? "")\n\(panel.text)"
+            let layout = (content as NSString).boundingRect(
+                with: CGSize(width: CGFloat(width - 0.04), height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font], context: nil)
+            let height = Float(max(layout.height + 0.08, 0.14))
+            let rgb = panel.category.rgb
+            let borderColor = UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
+            let plane = Entity()
+            plane.name = "text:\(panel.id)"
+            plane.position = [x, Self.ribbonHeightMeters, laneDepth(session.zPosition, snapshot: snapshot)]
+            plane.orientation = simd_quatf(angle: .pi / 2, axis: [0, 1, 0])
+
+            let background = ModelEntity(
+                mesh: .generateBox(width: width, height: height, depth: 0.002),
+                materials: [UnlitMaterial(color: UIColor(white: 0.035, alpha: 0.95))])
+            background.position = [width * 0.5, -height * 0.5, -0.002]
+            plane.addChild(background)
+
+            let edgeThickness: Float = 0.003
+            for (edgeWidth, edgeHeight, edgeX, edgeY) in [
+                (width, edgeThickness, width * 0.5, -edgeThickness * 0.5),
+                (width, edgeThickness, width * 0.5, -height + edgeThickness * 0.5),
+                (edgeThickness, height, edgeThickness * 0.5, -height * 0.5),
+                (edgeThickness, height, width - edgeThickness * 0.5, -height * 0.5)
+            ] {
+                let edge = ModelEntity(mesh: .generateBox(width: edgeWidth, height: edgeHeight, depth: 0.004),
+                                       materials: [UnlitMaterial(color: borderColor)])
+                edge.position = [edgeX, edgeY, 0.001]
+                plane.addChild(edge)
+            }
+
+            let text = ModelEntity(
+                mesh: .generateText(content, extrusionDepth: 0.0001, font: font,
+                                    containerFrame: CGRect(x: 0, y: 0, width: CGFloat(width - 0.04), height: layout.height + 0.02),
+                                    alignment: .left, lineBreakMode: .byWordWrapping),
+                materials: [UnlitMaterial(color: .white)])
+            text.position = [0.02, -0.04, 0.004]
+            plane.addChild(text)
+            textPlanesEntity.addChild(plane)
         }
     }
 

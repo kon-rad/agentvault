@@ -326,12 +326,16 @@ public final class VisionAppState: ObservableObject {
         }
     }
 
+    public func refreshTimelineText() {
+        Task { await timeline.refreshTextPanels(db: db, remoteClient: remoteClient) }
+    }
+
     public func reloadTimeline(fetchRemote: Bool = true) {
         timelineTask?.cancel()
         timelineTask = Task {
             timelineRemoteError = nil
             // Initialize the six-hour window from the actual cached data first.
-            await timeline.reload(db: db, harness: "all")
+            await timeline.reload(db: db, harness: "all", remoteClient: remoteClient)
             guard fetchRemote, let client = remoteClient else { return }
             let start = timeline.playback.windowStart
             let end = timeline.playback.windowEnd
@@ -339,7 +343,7 @@ public final class VisionAppState: ObservableObject {
             do {
                 try await client.pullTimelineWindow(start: start, end: end, into: database)
                 guard !Task.isCancelled else { return }
-                await timeline.reload(db: database, harness: "all")
+                await timeline.reload(db: database, harness: "all", remoteClient: client)
             } catch is CancellationError {
                 return
             } catch {
@@ -386,7 +390,7 @@ public final class VisionAppState: ObservableObject {
             selectedSessionKey = sessions.first?.key
         }
         refreshDashboard()
-        Task { await timeline.reload(db: db, harness: "all") }
+        Task { await timeline.reload(db: db, harness: "all", remoteClient: remoteClient) }
     }
 
     public func refreshDashboard() {

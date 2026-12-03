@@ -45,6 +45,30 @@ final class SpatialTimelineTests: XCTestCase {
         XCTAssertFalse(model.playback.isPlaying)
     }
 
+    func testTextViewKeepsNearestTwentyFourCompleteEvents() async throws {
+        let database = try VaultDatabase.inMemory()
+        try await database.dbPool.write { db in
+            try SessionRecord(key: "many", harness: "codex", machine: "fixture", nativeId: "many",
+                              startedAt: 1000, endedAt: 1100).insert(db)
+            for sequence in 1...30 {
+                try EventRecord(key: "event-\(sequence)", sessionKey: "many", seq: sequence,
+                                ts: Int64(1000 + sequence), kind: "thinking",
+                                text: String(repeating: "complete line\n", count: sequence)).insert(db)
+            }
+        }
+        let timeline = SpatialTimelineModel(now: 1100)
+        timeline.setCustomWindow(start: 1000, end: 1100)
+        timeline.playback.seek(to: 1030)
+        timeline.textViewEnabled = true
+        await timeline.reload(db: database, harness: "all")
+        XCTAssertEqual(timeline.textPanels.count, 24)
+        XCTAssertEqual(timeline.textPanels.first?.seq, 30)
+        XCTAssertEqual(timeline.textPanels.first?.text, String(repeating: "complete line\n", count: 30))
+        timeline.enabledCategories = [.user]
+        await timeline.refreshTextPanels(db: database)
+        XCTAssertTrue(timeline.textPanels.isEmpty)
+    }
+
     func testSourceAndThinReplicaUseIdenticalWindowSegmentationAndEventLengths() async throws {
         let source = try VaultDatabase.inMemory()
         let now = Int64(Date().timeIntervalSince1970)
@@ -76,6 +100,14 @@ final class SpatialTimelineTests: XCTestCase {
         XCTAssertEqual(spatial.snapshot.tethers, expected.tethers)
         XCTAssertEqual(spatial.snapshot.totalEvents, 4)
         XCTAssertEqual(spatial.sparkline, try desktop.fetchDensitySparkline(start: spatial.playback.windowStart, end: spatial.playback.windowEnd))
+        spatial.textViewEnabled = true
+        await spatial.refreshTextPanels(db: replica)
+        XCTAssertEqual(spatial.textPanels.count, 2)
+        XCTAssertEqual(spatial.textViewStatus, "2 full-text events unavailable offline")
+        XCTAssertTrue(spatial.textPanels.contains { $0.text == "Done" })
+        spatial.textViewEnabled = false
+        await spatial.refreshTextPanels(db: replica)
+        XCTAssertTrue(spatial.textPanels.isEmpty)
 
         spatial.setCustomWindow(start: now - 1000, end: now)
         spatial.playback.normalizedPlayhead = 0.5

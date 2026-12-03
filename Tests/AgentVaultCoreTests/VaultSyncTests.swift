@@ -322,6 +322,20 @@ struct VaultSyncTests {
         let replicaDB = try VaultDatabase(path: replicaURL.path)
         let replicaSessions = try await replicaDB.dbPool.read { db in try SessionRecord.fetchAll(db) }
         #expect(replicaSessions.count == 1)
+        let previewLength = try await replicaDB.dbPool.read { db in
+            try Int.fetchOne(db, sql: "SELECT LENGTH(text) FROM events WHERE session_key = ? AND seq = 1",
+                             arguments: ["codex:m1max:sess-alpha"])
+        }
+        #expect((previewLength ?? 0) <= VaultThinSnapshotBuilder.maxPreviewChars)
+        let selectedTexts = try await client.fetchEventTexts(
+            sessionKey: "codex:m1max:sess-alpha", sequences: [1], cacheInto: replicaDB)
+        #expect(selectedTexts.count == 1)
+        #expect(selectedTexts[0].text?.hasSuffix(String(repeating: "X", count: 400)) == true)
+        let cachedFullText = try await replicaDB.dbPool.read { db in
+            try String.fetchOne(db, sql: "SELECT text FROM events WHERE session_key = ? AND seq = 1",
+                                arguments: ["codex:m1max:sess-alpha"])
+        }
+        #expect(cachedFullText == selectedTexts[0].text)
 
         // 4. Insert a new session + event on server and pull delta
         try await serverDB.dbPool.write { db in
