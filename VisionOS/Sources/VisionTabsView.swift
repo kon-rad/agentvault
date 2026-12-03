@@ -90,26 +90,7 @@ struct SpatialShellView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
 
-            // Voice command mic button
-            Button {
-                state.voiceController.toggleRecording()
-            } label: {
-                Label(
-                    state.voiceController.isRecording ? "Listening..." : "Voice",
-                    systemImage: state.voiceController.isRecording ? "waveform.circle.fill" : "mic.fill"
-                )
-            }
-            .buttonStyle(.bordered)
-            .tint(state.voiceController.isRecording ? .red : .accentColor)
-            .controlSize(.small)
-
-            if let hud = state.voiceController.bannerText {
-                Text(hud)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(maxWidth: 260)
-            }
+            VisionVoiceFeedback(controller: state.voiceController)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
@@ -238,6 +219,7 @@ struct VisionOverviewTab: View {
 // MARK: - Timeline 2D Entry Tab
 
 struct VisionTimelineTab: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var state: VisionAppState
     let onEnterImmersive: () -> Void
 
@@ -249,11 +231,6 @@ struct VisionTimelineTab: View {
                         Label("Enter Immersive 3D Timeline", systemImage: "visionpro")
                     }
                     .buttonStyle(.borderedProminent)
-                    Picker("Harness", selection: $state.harnessFilter) {
-                        Text("All Harnesses").tag("all")
-                        ForEach(state.availableHarnesses, id: \.self) { Text($0).tag($0) }
-                    }
-                    .onChange(of: state.harnessFilter) { _, _ in state.reloadLocalState() }
                     Spacer()
                     Button("Reset View", systemImage: "arrow.counterclockwise") { state.resetSpatialTransform() }
                     Button("Sync", systemImage: "arrow.clockwise") {
@@ -272,13 +249,14 @@ struct VisionTimelineTab: View {
                     Spacer()
                     if let selected = state.selectedSpatialSession {
                         Button("Open Full Transcript") {
-                            state.openTranscript(sessionKey: selected.key, seq: state.selectedTimelineEvent?.seq)
+                            openWindow(id: "session-transcript", value: selected.key)
                         }
                     }
                 }
                 List(state.timeline.visibleSnapshot.sessions) { session in
                     Button {
                         state.selectSpatialSession(key: session.key)
+                        openWindow(id: "session-transcript", value: session.key)
                     } label: {
                         HStack {
                             Image(systemName: state.selectedSpatialSession?.key == session.key ? "checkmark.circle.fill" : "bubble.left")
@@ -364,13 +342,14 @@ struct VisionEmbeddingTab: View {
 // MARK: - Sessions Tab
 
 struct VisionSessionsTab: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var state: VisionAppState
 
     var body: some View {
         NavigationStack {
             List(state.sessions) { s in
                 Button {
-                    state.openTranscript(sessionKey: s.key)
+                    openWindow(id: "session-transcript", value: s.key)
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {

@@ -5,6 +5,19 @@ import GRDB
 
 @MainActor
 final class SpatialTimelineTests: XCTestCase {
+    func testDiscoveredHarnessesBecomeToggleableWithoutResettingExistingFilters() {
+        let model = SpatialTimelineModel()
+        model.enabledHarnesses.remove("codex")
+        model.registerHarnesses(["codex", "custom-agent"])
+        XCTAssertFalse(model.enabledHarnesses.contains("codex"))
+        XCTAssertTrue(model.enabledHarnesses.contains("custom-agent"))
+        model.enabledHarnesses.remove("custom-agent")
+        model.registerHarnesses(["custom-agent"])
+        XCTAssertFalse(model.enabledHarnesses.contains("custom-agent"))
+        _ = model.apply(.resetFilters)
+        XCTAssertTrue(model.enabledHarnesses.contains("custom-agent"))
+    }
+
     func testTimelineCommandsAndUndoKeepDesktopPlaybackSemantics() {
         let model = SpatialTimelineModel(now: 10_000)
         XCTAssertTrue(model.apply(.setPreset(.min15)))

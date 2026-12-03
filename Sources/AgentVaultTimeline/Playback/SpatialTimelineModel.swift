@@ -10,7 +10,14 @@ public final class SpatialTimelineModel {
     public let playback: TimelinePlayback
     public var includeSubagents = true
     public var enabledCategories = Set(TimelineEventCategory.allCases)
+    public private(set) var availableHarnesses = HarnessKind.allCases.map(\.rawValue)
     public var enabledHarnesses = Set(HarnessKind.allCases.map(\.rawValue))
+
+    public func registerHarnesses(_ harnesses: [String]) {
+        let new = Set(harnesses).subtracting(availableHarnesses)
+        availableHarnesses.append(contentsOf: new.sorted())
+        enabledHarnesses.formUnion(new)
+    }
     public private(set) var snapshot: TimelineSnapshot = .empty
     public private(set) var sparkline: [Int] = []
     public private(set) var isLoading = false
@@ -102,7 +109,7 @@ public final class SpatialTimelineModel {
             }
             return false
         case .resetFilters:
-            enabledHarnesses = Set(HarnessKind.allCases.map(\.rawValue))
+            enabledHarnesses = Set(availableHarnesses)
             enabledCategories = Set(TimelineEventCategory.allCases)
             includeSubagents = true
         case .camera, .setHandControl: return false

@@ -20,7 +20,7 @@ public enum VoiceLLMError: Error, LocalizedError, Sendable {
     }
 }
 
-public struct VoiceLLMTranslationResult: Equatable, Sendable {
+public struct VoiceLLMTranslationResult: Codable, Equatable, Sendable {
     public var response: VoiceCommandResponse
     public var rawJSON: String
     public var latencyMs: Int

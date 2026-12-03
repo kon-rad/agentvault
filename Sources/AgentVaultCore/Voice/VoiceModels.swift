@@ -359,7 +359,7 @@ public enum VoiceSessionPhase: Equatable, Sendable {
 
 // MARK: - Live App Context Snapshot for Prompt Injection
 
-public struct VoiceContextSnapshot: Equatable, Sendable {
+public struct VoiceContextSnapshot: Codable, Equatable, Sendable {
     public var currentTimeIso: String
     public var activeTab: String
     public var availableHarnesses: [String]
