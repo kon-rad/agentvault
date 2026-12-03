@@ -136,7 +136,7 @@ public final class TimelineStore: Sendable {
 
             // 2. Fetch compact event metadata for the window using the indexed `events_ts_session` range scan.
             var eventSQL = """
-                SELECT e.session_key, e.seq, e.ts, e.kind, e.is_error, COALESCE(length(e.text), 0) AS text_len, e.tool_name
+                SELECT e.session_key, e.seq, e.ts, e.kind, e.is_error, COALESCE(e.timeline_text_length, length(e.text), 0) AS text_len, e.tool_name
                 FROM events e
                 """
             var eventArgs: [DatabaseValueConvertible] = []

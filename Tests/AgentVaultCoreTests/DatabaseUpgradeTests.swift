@@ -16,6 +16,13 @@ final class DatabaseUpgradeTests: XCTestCase {
             """)
     }
 
+    func testReplicaCheckpointUpgradePreservesExistingArchive() throws {
+        try verifyUpgrade(removing: "v9_replica_checkpoint", schema: """
+            DROP TABLE replica_checkpoint;
+            ALTER TABLE events DROP COLUMN timeline_text_length;
+            """)
+    }
+
     private func verifyUpgrade(removing identifier: String, schema: String) throws {
         let vault = try VaultDatabase.inMemory()
         try vault.dbPool.write { db in

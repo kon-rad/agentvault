@@ -55,7 +55,8 @@ public final class TimelineRealityScene {
         rootEntity.addChild(playhead)
     }
 
-    public func update(snapshot: TimelineSnapshot, selectedSessionKey: String?) {
+    public func update(snapshot: TimelineSnapshot, selectedSessionKey: String?,
+                       enabledCategories: Set<TimelineEventCategory> = Set(TimelineEventCategory.allCases)) {
         self.currentSnapshot = snapshot
         ribbonsEntity.children.removeAll()
         ribbonPositions.removeAll()
@@ -78,7 +79,7 @@ public final class TimelineRealityScene {
             let x1 = max(x1Norm * Self.worldWidthMeters - halfW, x0 + 0.025)
             let width = x1 - x0
             let midX = (x0 + x1) * 0.5
-            let zPos = -session.zPosition * Self.laneScaleMeters
+            let zPos = laneDepth(session.zPosition, snapshot: snapshot)
             let y0: Float = 0
             let y1: Float = Self.ribbonHeightMeters
 
@@ -101,10 +102,8 @@ public final class TimelineRealityScene {
             verticesByHarness[session.harness] = verts
             indicesByHarness[session.harness] = idxs
 
-            // Append event flash bars (sampled if very dense)
-            let step = max(1, session.events.count / 120)
-            for idx in stride(from: 0, to: session.events.count, by: step) {
-                let ev = session.events[idx]
+            // Render every enabled event, using original text lengths from the replica.
+            for ev in session.events where enabledCategories.contains(ev.category) {
                 let exNorm = Float(min(max(Double(ev.ts - snapshot.windowStart) / span, 0), 1))
                 let ex = exNorm * Self.worldWidthMeters - halfW
                 let bw: Float = 0.004
@@ -151,6 +150,26 @@ public final class TimelineRealityScene {
             }
         }
 
+        // Parent/child links use the same packed tethers as the desktop store.
+        for tether in snapshot.tethers {
+            let x = Float(Double(tether.spawnTs - snapshot.windowStart) / span) * Self.worldWidthMeters - halfW
+            let parentZ = laneDepth(tether.parentZ, snapshot: snapshot)
+            let childZ = laneDepth(tether.childZ, snapshot: snapshot)
+            let mesh = MeshResource.generateBox(width: 0.004, height: 0.004, depth: max(abs(childZ - parentZ), 0.004))
+            let link = ModelEntity(mesh: mesh, materials: [UnlitMaterial(color: .white.withAlphaComponent(0.5))])
+            link.position = [x, Self.ribbonHeightMeters * 0.5, (parentZ + childZ) * 0.5]
+            ribbonsEntity.addChild(link)
+        }
+
+        // Visible axis endpoints make the spatial scale meaningful without opening the deck.
+        for (timestamp, x) in [(snapshot.windowStart, -halfW), (snapshot.windowEnd, halfW)] {
+            let title = Date(timeIntervalSince1970: Double(timestamp)).formatted(.dateTime.month().day().hour().minute())
+            let mesh = MeshResource.generateText(title, extrusionDepth: 0.0001, font: .systemFont(ofSize: 0.035))
+            let label = ModelEntity(mesh: mesh, materials: [UnlitMaterial(color: .white)])
+            label.position = [x, -0.07, 0.02]
+            ribbonsEntity.addChild(label)
+        }
+
         // Materialize batched LowLevelMeshes for harness ribbons
         for (harness, verts) in verticesByHarness {
             guard let idxs = indicesByHarness[harness], !verts.isEmpty,
@@ -177,11 +196,17 @@ public final class TimelineRealityScene {
         }
     }
 
-    /// Updates the glowing playhead bar X position smoothly at 90 Hz.
+    /// Updates the glowing playhead position from the shared playback clock.
     public func updatePlayhead(normalized: Double) {
         let clamped = Float(min(max(normalized, 0.0), 1.0))
         let x = clamped * Self.worldWidthMeters - Self.worldWidthMeters * 0.5
         playheadEntity.position = SIMD3<Float>(x, Self.ribbonHeightMeters * 0.5, 0)
+    }
+
+    /// Fit every packed lane into a reachable room depth, including large archives.
+    private func laneDepth(_ position: Float, snapshot: TimelineSnapshot) -> Float {
+        let span = max(snapshot.maxZ - snapshot.minZ, 1)
+        return -(position - snapshot.minZ) / span * 1.2
     }
 
     private static func buildLowLevelMesh(vertices: [Vertex], indices: [UInt32]) -> MeshResource? {

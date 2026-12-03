@@ -41,6 +41,7 @@ struct SpatialShellView: View {
         .ornament(attachmentAnchor: .scene(.bottom)) {
             bottomGlassOrnament
         }
+        .onChange(of: state.timelineBus.revision) { _, _ in state.drainTimelineCommands() }
         .onChange(of: state.pendingImmersiveTransition) { _, target in
             guard let target else { return }
             state.pendingImmersiveTransition = nil
@@ -242,71 +243,64 @@ struct VisionTimelineTab: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 24) {
-                VStack(spacing: 12) {
-                    Image(systemName: "cube.transparent")
-                        .font(.system(size: 56))
-                        .foregroundStyle(.tint)
-                    Text("3D Process Timeline")
-                        .font(.largeTitle.weight(.semibold))
-                    Text("Step into a room-scale 2.8m ribbon wall of your AI agent sessions, complete with 90 Hz playback flashes, ARKit hand-pinch navigation, and close-zoom transcript tiles.")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 560)
-
-                    HStack(spacing: 16) {
-                        Button(action: onEnterImmersive) {
-                            Label(
-                                state.isImmersiveOpen && state.activeSpatialScene == .timeline
-                                    ? "Active in Immersive Space"
-                                    : "Enter Immersive 3D Timeline",
-                                systemImage: "visionpro"
-                            )
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Picker("Harness", selection: $state.harnessFilter) {
-                            Text("All Harnesses").tag("all")
-                            ForEach(state.availableHarnesses, id: \.self) { h in
-                                Text(h).tag(h)
-                            }
-                        }
-                        .onChange(of: state.harnessFilter) { _, _ in
-                            state.reloadLocalState()
+            VStack(spacing: 12) {
+                HStack {
+                    Button(action: onEnterImmersive) {
+                        Label("Enter Immersive 3D Timeline", systemImage: "visionpro")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Picker("Harness", selection: $state.harnessFilter) {
+                        Text("All Harnesses").tag("all")
+                        ForEach(state.availableHarnesses, id: \.self) { Text($0).tag($0) }
+                    }
+                    .onChange(of: state.harnessFilter) { _, _ in state.reloadLocalState() }
+                    Spacer()
+                    Button("Sync", systemImage: "arrow.clockwise") {
+                        Task { await state.syncWithMac() }
+                    }
+                    .disabled(state.isSyncing || state.endpoint == nil)
+                }
+                VisionTimelineControls(timeline: state.timeline) { reload() }
+                if let error = state.timelineRemoteError {
+                    Text(error).font(.caption).foregroundStyle(.orange)
+                }
+                VisionTimelinePreview(state: state)
+                    .frame(height: 230)
+                HStack {
+                    Text("Sessions in this window").font(.headline)
+                    Spacer()
+                    if let selected = state.selectedSpatialSession {
+                        Button("Open Full Transcript") {
+                            state.openTranscript(sessionKey: selected.key, seq: state.selectedTimelineEvent?.seq)
                         }
                     }
                 }
-                .padding(32)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
-
-                List(state.sessions.prefix(15)) { s in
+                List(state.timeline.visibleSnapshot.sessions) { session in
                     Button {
-                        state.selectSpatialSession(key: s.key)
-                        onEnterImmersive()
+                        state.selectSpatialSession(key: session.key)
                     } label: {
                         HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(s.displayTitle)
-                                    .font(.headline)
-                                    .lineLimit(1)
-                                Text("\(s.harness) · \(s.eventCount) events · \(s.machine)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                            Image(systemName: state.selectedSpatialSession?.key == session.key ? "checkmark.circle.fill" : "bubble.left")
+                            VStack(alignment: .leading) {
+                                Text(session.title).lineLimit(1)
+                                Text("\(session.harness) · \(session.eventCount) events · \(session.machine)")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Image(systemName: "arrow.up.right.square")
-                                .foregroundStyle(.secondary)
+                            Text(Date(timeIntervalSince1970: Double(session.startedAt)), style: .time)
+                                .font(.caption.monospacedDigit())
                         }
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 16))
             }
-            .padding(24)
+            .padding(20)
             .navigationTitle("3D Timeline")
+            .task { state.reloadTimeline() }
         }
+    }
+
+    private func reload() {
+        state.reloadTimeline()
     }
 }
 
@@ -431,6 +425,7 @@ struct VisionTranscriptsTab: View {
                         description: Text("Pick a session from Sessions or pinch a ribbon in 3D Immersive Space.")
                     )
                 } else {
+                    ScrollViewReader { reader in
                     List(state.selectedSessionEvents, id: \.key) { ev in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -456,8 +451,18 @@ struct VisionTranscriptsTab: View {
                             }
                         }
                         .padding(.vertical, 4)
+                        .id(ev.seq)
+                        .listRowBackground(state.selectedTranscriptSeq == ev.seq ? Color.accentColor.opacity(0.15) : Color.clear)
+                    }
+                    .onAppear { if let seq = state.selectedTranscriptSeq { reader.scrollTo(seq, anchor: .center) } }
+                    .onChange(of: state.selectedSessionEvents.count) { _, _ in
+                        if let seq = state.selectedTranscriptSeq { reader.scrollTo(seq, anchor: .center) }
+                    }
                     }
                 }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let error = state.transcriptError { Text(error).font(.caption).padding() }
             }
             .navigationTitle("Transcript")
             .onAppear {

@@ -49,7 +49,9 @@ public struct VaultThinSnapshotBuilder: Sendable {
         var usageCount = 0
         var graphPointCount = 0
 
+        let snapshotStartedTs = Int64(Date().timeIntervalSince1970)
         let snapshot = try sourceDB.dbPool.makeSnapshot()
+        let eventCursor = try snapshot.read { try Int64.fetchOne($0, sql: "SELECT COALESCE(MAX(id), 0) FROM events") ?? 0 }
 
         // Read all rows from source snapshot in consistent view, then batch-insert into target.
         let sessions = try snapshot.read { db in
@@ -122,10 +124,11 @@ public struct VaultThinSnapshotBuilder: Sendable {
         }
 
         // Compact events: within windowDays OR referenced by a graphed embedding.
+        var textLengths: [Int64: Int] = [:]
         let compactEvents: [EventRecord] = try snapshot.read { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT e.id, e.key, e.session_key, e.parent_key, e.seq, e.ts, e.kind,
-                       e.model, SUBSTR(e.text, 1, ?) AS text, e.tool_name, e.call_id,
+                       e.model, SUBSTR(e.text, 1, ?) AS text, LENGTH(e.text) AS full_text_length, e.tool_name, e.call_id,
                        e.is_error, e.on_active_branch, e.active, e.redactions, e.native_type
                 FROM events e
                 WHERE e.ts >= ?
@@ -136,7 +139,9 @@ public struct VaultThinSnapshotBuilder: Sendable {
                 ORDER BY e.id
                 """, arguments: [Self.maxPreviewChars, cutoffTs])
             return rows.map { row in
-                EventRecord(
+                let id: Int64 = row["id"]
+                textLengths[id] = row["full_text_length"] ?? 0
+                return EventRecord(
                     id: row["id"],
                     key: row["key"],
                     sessionKey: row["session_key"],
@@ -162,6 +167,10 @@ public struct VaultThinSnapshotBuilder: Sendable {
 
         // Populate target DB inside one transaction
         try targetDB.dbPool.write { db in
+            try db.execute(sql: """
+                INSERT INTO replica_checkpoint(singleton, source_id, since_ts, graph_revision, event_id)
+                VALUES (1, '', ?, ?, ?)
+                """, arguments: [snapshotStartedTs, graphGroups.reduce(Int64(0)) { $0 + $1.revision }, eventCursor])
             // Drop FTS triggers temporarily so thin replica doesn't bloat with FTS5 indexes
             try db.execute(sql: """
                 DROP TRIGGER IF EXISTS events_ai;
@@ -215,6 +224,8 @@ public struct VaultThinSnapshotBuilder: Sendable {
                     e.id, e.key, e.sessionKey, e.parentKey, e.seq, e.ts, e.kind, e.model, e.text,
                     e.toolName, e.callId, e.isError, e.onActiveBranch, e.active, e.redactions, e.nativeType
                 ])
+                try db.execute(sql: "UPDATE events SET timeline_text_length = ? WHERE id = ?",
+                    arguments: [textLengths[e.id ?? -1] ?? 0, e.id])
             }
 
             let embStmt = try db.makeStatement(sql: """

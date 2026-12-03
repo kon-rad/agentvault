@@ -1,0 +1,154 @@
+import Foundation
+import Observation
+import AgentVaultCore
+
+/// Persistent window/playback state shared by the headset's window and immersive space.
+/// Uses the exact desktop store and clock, including segmentation and subagent packing.
+@MainActor
+@Observable
+public final class SpatialTimelineModel {
+    public let playback: TimelinePlayback
+    public var includeSubagents = true
+    public var enabledCategories = Set(TimelineEventCategory.allCases)
+    public var enabledHarnesses = Set(HarnessKind.allCases.map(\.rawValue))
+    public private(set) var snapshot: TimelineSnapshot = .empty
+    public private(set) var sparkline: [Int] = []
+    public private(set) var isLoading = false
+    public private(set) var loadError: String?
+    public private(set) var revision = 0
+    public private(set) var dataMaxTs: Int64
+    public private(set) var isCustomWindow = false
+    private var initialized = false
+    private var requestRevision = 0
+
+    public init(now: Int64 = Int64(Date().timeIntervalSince1970)) {
+        dataMaxTs = now
+        playback = TimelinePlayback(windowStart: now - 6 * 3600, windowEnd: now)
+    }
+
+    public func applyPreset(_ preset: TimelineWindowPreset) {
+        isCustomWindow = false
+        playback.applyPreset(preset, anchoredToEnd: dataMaxTs)
+        initialized = true
+    }
+
+    public func setCustomWindow(start: Int64, end: Int64) {
+        isCustomWindow = true
+        playback.pause()
+        playback.setWindow(start: start, end: end)
+        playback.seek(to: Double(start))
+        initialized = true
+    }
+
+    public func focus(session: SessionRecord) {
+        let start = session.startedAt
+        let end = max(session.endedAt ?? start, start + 60)
+        setCustomWindow(start: start - 60, end: end + 60)
+    }
+
+    public func reload(db: VaultDatabase, harness: String) async {
+        requestRevision += 1
+        let request = requestRevision
+        isLoading = true
+        loadError = nil
+        // Resolve bounds away from the UI actor. Recheck after every suspension.
+        let store = TimelineStore(db: db)
+        do {
+            let bounds = try await Task.detached { try store.fetchTimeBounds() }.value
+            guard request == requestRevision else { return }
+            if let bounds { dataMaxTs = bounds.maxTs }
+            if !initialized, bounds != nil {
+                playback.applyPreset(.hour6, anchoredToEnd: dataMaxTs)
+                initialized = true
+            }
+            let start = playback.windowStart
+            let end = playback.windowEnd
+            let include = includeSubagents
+            let result = try await Task.detached {
+                let snapshot = try store.fetchSnapshot(start: start, end: end,
+                    harness: harness == "all" ? nil : harness, includeSubagents: include)
+                let density = try store.fetchDensitySparkline(start: start, end: end,
+                    harness: harness == "all" ? nil : harness)
+                return (snapshot, density)
+            }.value
+            guard request == requestRevision else { return }
+            snapshot = result.0
+            sparkline = result.1
+            revision += 1
+            isLoading = false
+        } catch {
+            guard request == requestRevision else { return }
+            loadError = error.localizedDescription
+            isLoading = false
+        }
+    }
+
+    /// Return whether the command needs a new data query. Playback never starts a network fetch.
+    public func apply(_ command: TimelineVoiceCommand) -> Bool {
+        switch command {
+        case .setPreset(let preset): applyPreset(preset)
+        case .setCustomRange(let start, let end): setCustomWindow(start: start, end: end)
+        case .setHarnesses(let harnesses): enabledHarnesses = Set(harnesses); return false
+        case .setCategories(let categories): enabledCategories = Set(categories); return false
+        case .setSubagents(let include): includeSubagents = include
+        case .playback(let action, let speed):
+            if let speed { playback.speed = speed }
+            switch action {
+            case "play", "resume": playback.play()
+            case "pause": playback.pause()
+            case "toggle": playback.togglePlay()
+            case "reset", "restart": playback.pause(); playback.seek(to: Double(playback.windowStart))
+            default: break
+            }
+            return false
+        case .resetFilters:
+            enabledHarnesses = Set(HarnessKind.allCases.map(\.rawValue))
+            enabledCategories = Set(TimelineEventCategory.allCases)
+            includeSubagents = true
+        case .camera, .setHandControl: return false
+        }
+        return true
+    }
+
+    public struct ViewState {
+        let start: Int64
+        let end: Int64
+        let preset: TimelineWindowPreset
+        let custom: Bool
+        let playhead: Double
+        let playing: Bool
+        let speed: TimelinePlaybackSpeed
+        let subagents: Bool
+        let categories: Set<TimelineEventCategory>
+        let harnesses: Set<String>
+    }
+
+    public func capture() -> ViewState {
+        ViewState(start: playback.windowStart, end: playback.windowEnd, preset: playback.preset,
+            custom: isCustomWindow, playhead: playback.playhead, playing: playback.isPlaying,
+            speed: playback.speed, subagents: includeSubagents, categories: enabledCategories,
+            harnesses: enabledHarnesses)
+    }
+
+    public func restore(_ state: ViewState) {
+        setCustomWindow(start: state.start, end: state.end)
+        isCustomWindow = state.custom
+        playback.preset = state.preset
+        playback.seek(to: state.playhead)
+        playback.speed = state.speed
+        if state.playing { playback.play() }
+        includeSubagents = state.subagents
+        enabledCategories = state.categories
+        enabledHarnesses = state.harnesses
+    }
+
+    public var visibleSnapshot: TimelineSnapshot {
+        let sessions = snapshot.sessions.filter { enabledHarnesses.contains($0.harness) }
+        let keys = Set(sessions.map(\.key))
+        return TimelineSnapshot(windowStart: snapshot.windowStart, windowEnd: snapshot.windowEnd,
+            sessions: sessions,
+            tethers: snapshot.tethers.filter { keys.contains($0.parentKey) && keys.contains($0.childKey) },
+            totalEvents: sessions.reduce(0) { $0 + $1.events.filter { enabledCategories.contains($0.category) }.count },
+            minZ: snapshot.minZ, maxZ: snapshot.maxZ)
+    }
+}

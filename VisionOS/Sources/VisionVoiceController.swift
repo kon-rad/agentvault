@@ -31,6 +31,7 @@ public final class VisionVoiceController: ObservableObject {
         let activeSpatialScene: SpatialSceneMode
         let spatialScale: Float
         let spatialOffset: SIMD3<Float>
+        let timeline: SpatialTimelineModel.ViewState
     }
 
     public init(appState: VisionAppState) {
@@ -249,6 +250,8 @@ public final class VisionVoiceController: ObservableObject {
         state.activeSpatialScene = snap.activeSpatialScene
         state.spatialScale = snap.spatialScale
         state.spatialOffset = snap.spatialOffset
+        state.timeline.restore(snap.timeline)
+        state.reloadTimeline()
         if snap.isImmersiveOpen != state.isImmersiveOpen {
             state.pendingImmersiveTransition = snap.isImmersiveOpen
         }
@@ -266,7 +269,8 @@ public final class VisionVoiceController: ObservableObject {
             isImmersiveOpen: state.isImmersiveOpen,
             activeSpatialScene: state.activeSpatialScene,
             spatialScale: state.spatialScale,
-            spatialOffset: state.spatialOffset
+            spatialOffset: state.spatialOffset,
+            timeline: state.timeline.capture()
         )
         canUndo = true
 
@@ -324,6 +328,7 @@ public final class VisionVoiceController: ObservableObject {
 
             case .resetFilters:
                 state.harnessFilter = "all"
+                state.timelineBus.send(.resetFilters)
                 state.reloadLocalState()
                 applied += 1
 
@@ -337,8 +342,30 @@ public final class VisionVoiceController: ObservableObject {
                 state.refreshDashboard()
                 applied += 1
 
-            case .timelinePlayback(let action, _, _):
-                state.timelineBus.send(.playback(action: action, speed: nil))
+            case .timelineSetPreset(let raw):
+                if let preset = TimelineWindowPreset(rawValue: raw) { state.timelineBus.send(.setPreset(preset)) }
+                applied += 1
+            case .timelineSetCustomRange(let start, let end):
+                if let start = VoiceCommandValidator.parseISO8601(start), let end = VoiceCommandValidator.parseISO8601(end) {
+                    state.timelineBus.send(.setCustomRange(startTs: Int64(start.timeIntervalSince1970), endTs: Int64(end.timeIntervalSince1970)))
+                }
+                applied += 1
+            case .timelineSetHarnesses(let harnesses):
+                state.timelineBus.send(.setHarnesses(harnesses))
+                applied += 1
+            case .timelineSetCategories(let categories):
+                let mapping: [String: TimelineEventCategory] = ["tool_call": .toolCall, "error": .error,
+                    "user": .user, "assistant": .assistant, "thinking": .thinking, "other": .other]
+                state.timelineBus.send(.setCategories(categories.compactMap { mapping[$0] }))
+                applied += 1
+            case .timelineSetSubagents(let enabled):
+                state.timelineBus.send(.setSubagents(enabled))
+                applied += 1
+            case .timelineCamera(let action):
+                state.timelineBus.send(.camera(action: action))
+                applied += 1
+            case .timelinePlayback(let action, let speed, _):
+                state.timelineBus.send(.playback(action: action, speed: speed.flatMap(TimelinePlaybackSpeed.init(rawValue:))))
                 applied += 1
 
             case .searchRun(let query, let mode, _, _, _, _):
@@ -354,6 +381,7 @@ public final class VisionVoiceController: ObservableObject {
                 break
             }
         }
+        state.drainTimelineCommands()
         return applied
     }
 }

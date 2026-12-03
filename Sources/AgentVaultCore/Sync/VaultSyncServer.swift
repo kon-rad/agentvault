@@ -315,7 +315,18 @@ public final class VaultSyncServer: @unchecked Sendable {
         case ("GET", "/v1/delta"):
             let sinceTs = Int64(req.query["since_ts"] ?? "") ?? 0
             let graphRev = Int64(req.query["graph_rev"] ?? "") ?? -1
-            return handleDelta(sinceTs: sinceTs, clientGraphRev: graphRev)
+            return handleDelta(sinceTs: sinceTs, clientGraphRev: graphRev,
+                afterEventID: Int64(req.query["after_event_id"] ?? ""))
+        case ("GET", "/v1/timeline"):
+            guard let start = Int64(req.query["start_ts"] ?? ""),
+                  let end = Int64(req.query["end_ts"] ?? ""), end >= start else {
+                return .error(400, "A valid timeline start_ts and end_ts are required")
+            }
+            do {
+                return .json(try VaultTimelinePage.read(from: db, start: start, end: end,
+                    afterID: Int64(req.query["after_id"] ?? "") ?? 0,
+                    limit: Int(req.query["limit"] ?? "") ?? 2000))
+            } catch { return .error(500, error.localizedDescription) }
         case ("GET", "/v1/embedding-graph"):
             return handleEmbeddingGraph()
         case ("POST", "/v1/search"):
@@ -418,13 +429,13 @@ public final class VaultSyncServer: @unchecked Sendable {
         }
     }
 
-    private func handleDelta(sinceTs: Int64, clientGraphRev: Int64) -> HTTPResponse {
+    private func handleDelta(sinceTs: Int64, clientGraphRev: Int64, afterEventID: Int64?) -> HTTPResponse {
         do {
             let nowTs = Int64(Date().timeIntervalSince1970)
             let info = try VaultThinSnapshotBuilder.vaultRevision(in: db)
 
             let payload: VaultSyncDeltaResponse = try db.dbPool.read { sql in
-                let sessions = try SessionRecord.fetchAll(sql, sql: """
+                var sessions = try SessionRecord.fetchAll(sql, sql: """
                     SELECT * FROM sessions
                     WHERE COALESCE(ended_at, started_at) >= ? OR started_at >= ?
                     ORDER BY started_at DESC
@@ -433,13 +444,13 @@ public final class VaultSyncServer: @unchecked Sendable {
 
                 let eventRows = try Row.fetchAll(sql, sql: """
                     SELECT id, key, session_key, parent_key, seq, ts, kind, model,
-                           SUBSTR(text, 1, ?) AS text, tool_name, call_id, is_error,
+                           SUBSTR(text, 1, ?) AS text, LENGTH(text) AS full_text_length, tool_name, call_id, is_error,
                            on_active_branch, active, redactions, native_type
                     FROM events
-                    WHERE ts >= ?
-                    ORDER BY ts ASC
+                    WHERE \(afterEventID == nil ? "ts >= ?" : "id > ?")
+                    ORDER BY id ASC
                     LIMIT 10000
-                    """, arguments: [VaultThinSnapshotBuilder.maxPreviewChars, sinceTs])
+                    """, arguments: [VaultThinSnapshotBuilder.maxPreviewChars, afterEventID ?? sinceTs])
 
                 let events = eventRows.map { row in
                     EventRecord(
@@ -464,6 +475,12 @@ public final class VaultSyncServer: @unchecked Sendable {
                     )
                 }
 
+                // Newly imported old transcripts may reference sessions outside the time cursor.
+                let missingKeys = Set(events.map(\.sessionKey)).subtracting(sessions.map(\.key))
+                if !missingKeys.isEmpty {
+                    sessions += try SessionRecord.filter(missingKeys.contains(Column("key"))).fetchAll(sql)
+                }
+
                 let usage = try UsageRecord.fetchAll(sql, sql: """
                     SELECT * FROM usage WHERE ts >= ? ORDER BY ts ASC LIMIT 10000
                     """, arguments: [sinceTs])
@@ -479,7 +496,12 @@ public final class VaultSyncServer: @unchecked Sendable {
                     usage: usage,
                     limitSnapshots: limits,
                     embeddingGraphRevision: info.graphRev,
-                    embeddingGraphChanged: clientGraphRev >= 0 && info.graphRev != clientGraphRev
+                    embeddingGraphChanged: clientGraphRev >= 0 && info.graphRev != clientGraphRev,
+                    eventTextLengths: Dictionary(uniqueKeysWithValues: eventRows.map { row in
+                        (row["key"] as String, (row["full_text_length"] as Int?) ?? 0)
+                    }),
+                    eventCursor: afterEventID == nil ? nil : (events.last?.id ?? afterEventID),
+                    hasMoreEvents: afterEventID == nil ? nil : events.count == 10000
                 )
             }
 
