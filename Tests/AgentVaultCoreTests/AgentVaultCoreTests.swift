@@ -103,7 +103,7 @@ final class AgentVaultCoreTests: XCTestCase {
             machine: "mac",
             nativeId: "d1",
             title: "Build dashboard",
-            projectRoot: "/Users/konrad/Projects/agentvault",
+            projectRoot: "/Users/example/Projects/agentvault",
             model: "claude-sonnet-4",
             startedAt: now - 3600,
             endedAt: now - 1800,
@@ -119,7 +119,7 @@ final class AgentVaultCoreTests: XCTestCase {
             machine: "mac",
             nativeId: "d2",
             title: "Unpriced model run",
-            projectRoot: "/Users/konrad/Projects/other",
+            projectRoot: "/Users/example/Projects/other",
             model: "custom-unpriced-70b",
             startedAt: now - 1200,
             endedAt: now - 600,
@@ -229,11 +229,26 @@ final class AgentVaultCoreTests: XCTestCase {
             embeddingEndpoint: URL(string: "https://api.openai.com/v1/embeddings")!,
             embeddingModel: "text-embedding-3-small",
             embeddingOpenAICompatible: true,
-            embeddingApiKey: "sk-test-12345"
+            embeddingApiKey: "sk-test-12345",
+            machines: [
+                "devbox": "Linux Build Box",
+                "laptop": "MacBook Pro"
+            ],
+            externalSources: [
+                ExternalSourceConfig(
+                    name: "remote-archive",
+                    command: "~/.local/share/agentvault/sync_remote.py",
+                    args: ["--host", "devbox"],
+                    enabled: true,
+                    intervalSeconds: 600
+                )
+            ]
         )
         try original.save(to: tmpURL)
 
         let loaded = VaultConfig.load(from: tmpURL)
         XCTAssertEqual(loaded, original)
+        XCTAssertEqual(loaded.machineDisplayName(for: "devbox"), "Linux Build Box")
+        XCTAssertEqual(loaded.machineDisplayName(for: "unknown-host"), "unknown-host")
     }
 }

@@ -8,11 +8,25 @@
     <string>AgentVault</string>
     <key>CFBundleDisplayName</key>
     <string>AgentVault</string>
+    <key>CFBundleExecutable</key>
+    <string>AgentVaultApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>15.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>NSCameraUsageDescription</key>
     <string>AgentVault uses your camera locally on this Mac to track hand pinch gestures for navigating Timeline and Embedding Space. No video is recorded or sent off-device.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>AgentVault uses your microphone to transcribe voice commands for navigating tabs, filtering sessions, and searching transcripts.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>AgentVault uses on-device speech recognition to turn your spoken commands into app navigation and filter actions.</string>
 </dict>
 </plist>

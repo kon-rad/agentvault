@@ -342,6 +342,36 @@ public final class VaultDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v7_voice_interactions") { db in
+            try db.execute(sql: """
+            CREATE TABLE voice_interactions (
+                id TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL,
+                active_tab TEXT NOT NULL,
+                audio_duration_ms INTEGER NOT NULL DEFAULT 0,
+                stt_engine TEXT NOT NULL,
+                stt_model TEXT,
+                stt_latency_ms INTEGER NOT NULL DEFAULT 0,
+                raw_transcript TEXT NOT NULL,
+                corrected_transcript TEXT NOT NULL,
+                llm_provider TEXT NOT NULL,
+                llm_model TEXT NOT NULL,
+                llm_endpoint TEXT NOT NULL,
+                llm_latency_ms INTEGER NOT NULL DEFAULT 0,
+                raw_llm_json TEXT,
+                parsed_commands_json TEXT,
+                execution_status TEXT NOT NULL,
+                applied_summary TEXT,
+                error_message TEXT
+            );
+
+            CREATE INDEX idx_voice_interactions_created_at
+                ON voice_interactions(created_at DESC);
+            CREATE INDEX idx_voice_interactions_status
+                ON voice_interactions(execution_status, created_at DESC);
+            """)
+        }
+
         migrator.registerMigration("v8_embedding_progress") { db in
             try db.execute(sql: """
             CREATE TABLE embedding_skips (

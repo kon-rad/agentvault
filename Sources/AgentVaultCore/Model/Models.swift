@@ -406,7 +406,7 @@ public enum SearchMode: String, Codable, CaseIterable, Sendable {
     case semantic
 }
 
-public struct SearchHit: Identifiable, Sendable {
+public struct SearchHit: Identifiable, Codable, Sendable {
     public var id: String { "\(sessionKey):\(seq)" }
     public let sessionKey: String
     public let sessionTitle: String

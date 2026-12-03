@@ -15,9 +15,15 @@ struct PassageNeighborsView: View {
             HStack {
                 Text("Similar passages").font(.headline)
                 Spacer()
+                #if os(macOS)
                 Toggle("Other sessions", isOn: $otherSessionsOnly)
                     .toggleStyle(.checkbox)
                     .font(.caption)
+                #else
+                Toggle("Other sessions", isOn: $otherSessionsOnly)
+                    .toggleStyle(.button)
+                    .font(.caption)
+                #endif
             }
             if let error {
                 Text(error).foregroundStyle(.secondary)

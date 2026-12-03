@@ -79,6 +79,14 @@ struct SessionListView: View {
 
     private var filterBar: some View {
         HStack(spacing: 10) {
+            Picker("Machine", selection: $state.machineFilter) {
+                Text("All Machines").tag("all")
+                ForEach(state.availableMachines, id: \.self) { mach in
+                    Text(state.machineDisplayName(for: mach)).tag(mach)
+                }
+            }
+            .frame(maxWidth: 165)
+
             Picker("Project", selection: $state.projectFilter) {
                 Text("All Projects").tag("all")
                 ForEach(state.availableProjects, id: \.self) { proj in
@@ -131,6 +139,7 @@ struct SessionListView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: state.machineFilter) { _, _ in state.loadSessions() }
         .onChange(of: state.projectFilter) { _, _ in state.loadSessions() }
         .onChange(of: state.modelFilter) { _, _ in state.loadSessions() }
         .onChange(of: state.listDateRange) { _, _ in state.loadSessions() }
@@ -174,6 +183,12 @@ struct SessionListView: View {
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.06))
                     .clipShape(Capsule())
+
+                MachineBadge(
+                    machineId: session.machine,
+                    displayName: state.machineDisplayName(for: session.machine)
+                )
+                .frame(minWidth: 90, alignment: .trailing)
 
                 HarnessBadge(harness: session.harness)
             }

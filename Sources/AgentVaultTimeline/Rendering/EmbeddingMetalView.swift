@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import MetalKit
 import simd
@@ -402,3 +403,4 @@ final class EmbeddingMetalView: MTKView, MTKViewDelegate {
         }
     }
 }
+#endif

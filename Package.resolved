@@ -1,5 +1,5 @@
 {
-  "originHash" : "f61642397e371d1be4e62d6730db063625295b3c12722759f0c03983e0771651",
+  "originHash" : "dcc36096b981b35e3661eec637090899dd343e5631ac0dab9f331536fad635c2",
   "pins" : [
     {
       "identity" : "grdb.swift",
@@ -8,6 +8,14 @@
       "state" : {
         "revision" : "2cf6c756e1e5ef6901ebae16576a7e4e4b834622",
         "version" : "6.29.3"
+      }
+    },
+    {
+      "identity" : "luminalog-oss",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/kon-rad/luminalog-oss.git",
+      "state" : {
+        "revision" : "7551b970a7caf087ac290842efd9d346bbde9b1d"
       }
     },
     {

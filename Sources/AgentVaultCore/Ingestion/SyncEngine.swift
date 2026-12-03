@@ -15,14 +15,42 @@ public struct SyncSummary: Sendable {
     public var chunksEmbedded: Int = 0
     public var chunksSkippedJunk: Int = 0
     public var embeddingOffline: Bool = false
+    public var externalSourcesRan: Int = 0
+    public var externalSourceErrors: [String] = []
+}
+
+private actor ExternalSyncTracker {
+    private var lastRun: [String: Date] = [:]
+
+    func shouldRun(name: String, intervalSeconds: Int, force: Bool) -> Bool {
+        if force { return true }
+        guard let prev = lastRun[name] else { return true }
+        return Date().timeIntervalSince(prev) >= Double(intervalSeconds)
+    }
+
+    func markRan(name: String) {
+        lastRun[name] = Date()
+    }
 }
 
 public final class SyncEngine: Sendable {
     private let db: VaultDatabase
     private let adapters: [any SourceAdapter]
+    private let externalSources: [ExternalSourceConfig]
+    private let externalTracker = ExternalSyncTracker()
     private let redactor: Redactor
     private let embedder: any EmbeddingProvider
     private let machineId: String
+
+    public static func defaultMachineId() -> String {
+        #if os(macOS)
+        return Host.current().localizedName ?? "mac"
+        #elseif os(visionOS)
+        return "vision-pro"
+        #else
+        return ProcessInfo.processInfo.hostName
+        #endif
+    }
 
     public init(
         db: VaultDatabase,
@@ -33,12 +61,14 @@ public final class SyncEngine: Sendable {
             PiAgentAdapter(),
             AntigravityAdapter()
         ],
+        externalSources: [ExternalSourceConfig] = [],
         redactor: Redactor = Redactor(),
         embedder: any EmbeddingProvider = LocalEmbeddingClient.forIndexing(),
-        machineId: String = Host.current().localizedName ?? "mac"
+        machineId: String = SyncEngine.defaultMachineId()
     ) {
         self.db = db
         self.adapters = adapters
+        self.externalSources = externalSources
         self.redactor = redactor
         self.embedder = embedder
         self.machineId = machineId
@@ -47,6 +77,7 @@ public final class SyncEngine: Sendable {
     public func sync(
         rebuild: Bool = false,
         embed: Bool = true,
+        forceExternal: Bool = false,
         onProgress: (@Sendable (SyncProgress) -> Void)? = nil
     ) async throws -> SyncSummary {
         var summary = SyncSummary()
@@ -127,6 +158,12 @@ public final class SyncEngine: Sendable {
                 summary.eventsInserted += eventsAdded
         }
 
+        if !externalSources.isEmpty {
+            let result = await runExternalSources(force: forceExternal || rebuild)
+            summary.externalSourcesRan = result.ran
+            summary.externalSourceErrors = result.errors
+        }
+
         if embed {
             let embedResult = try await embedPending()
             summary.chunksEmbedded = embedResult.embedded
@@ -135,6 +172,65 @@ public final class SyncEngine: Sendable {
         }
 
         return summary
+    }
+
+    public func runExternalSources(force: Bool = false) async -> (ran: Int, errors: [String]) {
+        #if os(macOS)
+        var ran = 0
+        var errors: [String] = []
+
+        for src in externalSources where src.enabled {
+            let due = await externalTracker.shouldRun(
+                name: src.name,
+                intervalSeconds: src.intervalSeconds,
+                force: force
+            )
+            if !due { continue }
+            await externalTracker.markRan(name: src.name)
+
+            let expandedCmd = (src.command as NSString).expandingTildeInPath
+            let process = Process()
+            if expandedCmd.hasPrefix("/") {
+                process.executableURL = URL(fileURLWithPath: expandedCmd)
+                process.arguments = src.args
+            } else {
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                process.arguments = [expandedCmd] + src.args
+            }
+
+            var env = ProcessInfo.processInfo.environment
+            env["AGENTVAULT_DB_PATH"] = db.path
+            let extraPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+            if let existing = env["PATH"], !existing.isEmpty {
+                env["PATH"] = "\(extraPath):\(existing)"
+            } else {
+                env["PATH"] = extraPath
+            }
+            process.environment = env
+
+            let stderrPipe = Pipe()
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = stderrPipe
+
+            do {
+                try process.run()
+                process.waitUntilExit()
+                ran += 1
+                if process.terminationStatus != 0 {
+                    let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                    let errMsg = String(data: errData, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit code \(process.terminationStatus)"
+                    errors.append("\(src.name): \(errMsg)")
+                }
+            } catch {
+                errors.append("\(src.name): \(error.localizedDescription)")
+            }
+        }
+
+        return (ran, errors)
+        #else
+        return (0, [])
+        #endif
     }
 
     /// Process at most one deterministic page after ingestion.

@@ -13,6 +13,7 @@ public final class HandCameraController {
 
     public init() {}
 
+    #if os(macOS)
     /// Applies one `HandGestureFrame` to the renderer's camera and selection state.
     public func apply(
         frame: HandGestureFrame,
@@ -66,6 +67,7 @@ public final class HandCameraController {
             break
         }
     }
+    #endif
 
     /// Motion dispatch shared by ribbon and passage canvases.
     func moveCamera(_ action: HandGestureAction, camera: inout TimelineCamera) -> Bool {

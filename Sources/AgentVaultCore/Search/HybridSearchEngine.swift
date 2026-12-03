@@ -26,10 +26,16 @@ public struct SearchFilter: Sendable {
     }
 }
 
-public struct SearchResponse: Sendable {
+public struct SearchResponse: Codable, Sendable {
     public let hits: [SearchHit]
     public let usedSemantic: Bool
     public let fallbackReason: String?
+
+    public init(hits: [SearchHit], usedSemantic: Bool, fallbackReason: String?) {
+        self.hits = hits
+        self.usedSemantic = usedSemantic
+        self.fallbackReason = fallbackReason
+    }
 }
 
 public final class HybridSearchEngine: Sendable {

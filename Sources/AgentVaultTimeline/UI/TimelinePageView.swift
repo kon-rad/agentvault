@@ -1,3 +1,4 @@
+#if os(macOS)
 import SwiftUI
 import AgentVaultCore
 
@@ -7,6 +8,7 @@ public struct TimelinePageView: View {
     private let store: TimelineStore
     private let harnessFilter: String
     private let onOpenTranscript: (String, Int?) -> Void
+    @ObservedObject private var commandBus: TimelineCommandBus
 
     @State private var playback: TimelinePlayback
     @State private var renderer: TimelineMetalRenderer?
@@ -32,6 +34,7 @@ public struct TimelinePageView: View {
     public init(
         db: VaultDatabase,
         harnessFilter: String = "all",
+        commandBus: TimelineCommandBus? = nil,
         onOpenTranscript: @escaping (String, Int?) -> Void
     ) {
         let st = TimelineStore(db: db)
@@ -39,6 +42,7 @@ public struct TimelinePageView: View {
         self.store = st
         self.harnessFilter = harnessFilter
         self.onOpenTranscript = onOpenTranscript
+        self._commandBus = ObservedObject(wrappedValue: commandBus ?? TimelineCommandBus())
         let pb = TimelinePlayback(windowStart: now - 6 * 3600, windowEnd: now)
         _playback = State(initialValue: pb)
         _renderer = State(initialValue: TimelineMetalRenderer(store: st, playback: pb))
@@ -169,6 +173,10 @@ public struct TimelinePageView: View {
         }
         .task {
             await initializeAndLoad()
+            await drainCommandBus()
+        }
+        .onChange(of: commandBus.revision) { _, _ in
+            Task { await drainCommandBus() }
         }
         .onDisappear {
             if handControlEnabled {
@@ -709,4 +717,105 @@ public struct TimelinePageView: View {
         f.dateFormat = "MMM d, HH:mm:ss"
         return f.string(from: d)
     }
+
+    // MARK: - Voice Command Bus Handling
+
+    private func drainCommandBus() async {
+        let commands = commandBus.drain()
+        guard !commands.isEmpty else { return }
+
+        var needsReload = false
+        var shouldResetCamera = false
+
+        for cmd in commands {
+            switch cmd {
+            case .setPreset(let preset):
+                playback.applyPreset(preset, anchoredToEnd: dataMaxTs)
+                customStartDate = Date(timeIntervalSince1970: TimeInterval(playback.windowStart))
+                customEndDate = Date(timeIntervalSince1970: TimeInterval(playback.windowEnd))
+                needsReload = true
+                shouldResetCamera = true
+
+            case .setCustomRange(let startTs, let endTs):
+                let safeEnd = max(endTs, startTs + 60)
+                playback.setWindow(start: startTs, end: safeEnd)
+                playback.seek(to: Double(startTs))
+                customStartDate = Date(timeIntervalSince1970: TimeInterval(startTs))
+                customEndDate = Date(timeIntervalSince1970: TimeInterval(safeEnd))
+                needsReload = true
+                shouldResetCamera = true
+
+            case .setHarnesses(let harnesses):
+                if harnesses.isEmpty {
+                    enabledHarnesses = Set(HarnessKind.allCases.map(\.rawValue))
+                } else {
+                    enabledHarnesses = Set(harnesses)
+                }
+                renderer?.updateHarnessFilter(enabledHarnesses)
+
+            case .setCategories(let categories):
+                if categories.isEmpty {
+                    enabledCategories = Set(TimelineEventCategory.allCases)
+                } else {
+                    enabledCategories = Set(categories)
+                }
+                renderer?.updateCategoryFilter(enabledCategories)
+
+            case .setSubagents(let enabled):
+                includeSubagents = enabled
+                needsReload = true
+
+            case .playback(let action, let speed):
+                if let speed {
+                    playback.speed = speed
+                }
+                switch action {
+                case "play": playback.play()
+                case "pause": playback.pause()
+                case "toggle": playback.togglePlay()
+                case "reset":
+                    playback.pause()
+                    playback.seek(to: Double(playback.windowStart))
+                default: break
+                }
+
+            case .camera(let action):
+                switch action {
+                case "reset":
+                    renderer?.camera.resetOverview(minZ: snapshot.minZ, maxZ: snapshot.maxZ)
+                    cameraVersion &+= 1
+                case "zoom_in":
+                    renderer?.camera.zoom(delta: 4.5)
+                    cameraVersion &+= 1
+                case "zoom_out":
+                    renderer?.camera.zoom(delta: -4.5)
+                    cameraVersion &+= 1
+                case "focus_latest":
+                    if let latest = snapshot.sessions.max(by: { $0.endedAt < $1.endedAt }) {
+                        renderer?.focusOnSession(latest.key)
+                        cameraVersion &+= 1
+                    }
+                default: break
+                }
+
+            case .setHandControl(let enabled):
+                setHandControlEnabled(enabled)
+
+            case .resetFilters:
+                enabledHarnesses = Set(HarnessKind.allCases.map(\.rawValue))
+                enabledCategories = Set(TimelineEventCategory.allCases)
+                includeSubagents = true
+                renderer?.updateHarnessFilter(enabledHarnesses)
+                renderer?.updateCategoryFilter(enabledCategories)
+                renderer?.camera.resetOverview(minZ: snapshot.minZ, maxZ: snapshot.maxZ)
+                cameraVersion &+= 1
+                needsReload = true
+            }
+        }
+
+        if needsReload {
+            await reloadSnapshot(resetCamera: shouldResetCamera)
+        }
+    }
 }
+#endif
