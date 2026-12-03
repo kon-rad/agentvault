@@ -3,10 +3,7 @@ import RealityKit
 import AgentVaultCore
 import AgentVaultTimeline
 
-/// Hosts both the 3D Process Timeline (P3) and 3D Embedding Space (P4) inside one
-/// Mixed / Progressive `ImmersiveSpace`, driven by ARKit `HandTrackingProvider` (P5)
-/// with automatic SwiftUI gesture fallback in Simulator, plus the floating Spatial Control Deck
-/// and Voice HUD (P6).
+/// Room-scale archive with gaze-targeted system manipulation and stable floating controls.
 struct ImmersiveVaultView: View {
     @ObservedObject var state: VisionAppState
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
@@ -15,19 +12,18 @@ struct ImmersiveVaultView: View {
     @State private var timelineScene = TimelineRealityScene()
     @State private var embeddingScene = EmbeddingRealityScene()
     private var playback: TimelinePlayback { state.timeline.playback }
-    @StateObject private var handTracker = VisionOSHandTracker()
-
-    // Simulator / non-ARKit gesture fallback state
-    @State private var dragStartOffset: SIMD3<Float>?
-    @State private var pinchStartScale: Float?
+    @StateObject private var interaction = NativeSpatialInteractionController()
+    @State private var pendingGeometryUpdate = false
 
     var body: some View {
         RealityView { content, attachments in
             worldRoot.name = "AgentVaultWorldRoot"
-            worldRoot.addChild(timelineScene.rootEntity)
-            worldRoot.addChild(embeddingScene.rootEntity)
+            worldRoot.addChild(interaction.root)
+            interaction.root.addChild(timelineScene.rootEntity)
+            interaction.root.addChild(embeddingScene.rootEntity)
             applyWorldTransform()
             content.add(worldRoot)
+            interaction.install(in: content)
 
             if let deck = attachments.entity(for: "control-deck") {
                 deck.position = SIMD3<Float>(0, 0.85, -1.25)
@@ -37,21 +33,11 @@ struct ImmersiveVaultView: View {
                 inspector.position = SIMD3<Float>(0.95, 1.35, -1.35)
                 content.add(inspector)
             }
-            if let palmMenu = attachments.entity(for: "palm-menu") {
-                palmMenu.position = SIMD3<Float>(-0.35, 1.15, -0.65)
-                content.add(palmMenu)
-            }
         } update: { content, attachments in
             timelineScene.rootEntity.isEnabled = (state.activeSpatialScene == .timeline)
             embeddingScene.rootEntity.isEnabled = (state.activeSpatialScene == .embeddingSpace)
             applyWorldTransform()
 
-            if let palmMenu = attachments.entity(for: "palm-menu") {
-                palmMenu.isEnabled = handTracker.leftPalmMenuActive
-                if let wrist = handTracker.leftWristPosition {
-                    palmMenu.position = wrist + SIMD3<Float>(0, 0.12, 0)
-                }
-            }
         } attachments: {
             Attachment(id: "control-deck") {
                 spatialControlDeck
@@ -59,55 +45,23 @@ struct ImmersiveVaultView: View {
             Attachment(id: "inspector-card") {
                 spatialInspectorCard
             }
-            Attachment(id: "palm-menu") {
-                palmQuickActionPill
-            }
         }
-        // Primary native eye-gaze + pinch selection
         .gesture(
-            SpatialTapGesture()
-                .targetedToAnyEntity()
-                .onEnded { value in
-                    handleSpatialTap(value)
-                }
+            SpatialTapGesture(count: 2).targetedToAnyEntity()
+                .onEnded { handleSpatialTap($0, focus: true) }
+                .exclusively(before: SpatialTapGesture().targetedToAnyEntity()
+                    .onEnded { handleSpatialTap($0) })
         )
-        // Automatic Simulator / fallback gestures when ARKit HandTrackingProvider is unavailable
-        .simultaneousGesture(
-            DragGesture()
-                .onChanged { value in
-                    guard !handTracker.isTracking else { return }
-                    if dragStartOffset == nil { dragStartOffset = state.spatialOffset }
-                    let base = dragStartOffset ?? state.spatialOffset
-                    state.spatialOffset = SIMD3<Float>(
-                        base.x + Float(value.translation.width) * 0.0018,
-                        base.y - Float(value.translation.height) * 0.0018,
-                        base.z
-                    )
-                }
-                .onEnded { _ in
-                    dragStartOffset = nil
-                }
-        )
-        .simultaneousGesture(
-            MagnifyGesture()
-                .onChanged { value in
-                    guard !handTracker.isTracking else { return }
-                    if pinchStartScale == nil { pinchStartScale = state.spatialScale }
-                    let base = pinchStartScale ?? state.spatialScale
-                    state.spatialScale = min(max(base * Float(value.magnification), 0.3), 3.0)
-                }
-                .onEnded { _ in
-                    pinchStartScale = nil
-                }
-        )
+        .modifier(TargetedArchiveGestureFallback(controller: interaction))
+        .onChange(of: interaction.isManipulating) { _, active in
+            if !active && pendingGeometryUpdate { updateTimelineGeometry() }
+        }
+        .onChange(of: state.spatialResetRevision) { _, _ in interaction.reset() }
         .onAppear {
             loadSpatialScenes()
-            handTracker.start { frame in
-                handleHandFrame(frame)
-            }
         }
         .onDisappear {
-            handTracker.stop()
+            interaction.stop()
             playback.pause()
             state.isImmersiveOpen = false
         }
@@ -147,32 +101,42 @@ struct ImmersiveVaultView: View {
     }
 
     private func loadSpatialScenes() {
-        updateTimelineGeometry()
+        if state.activeSpatialScene == .timeline {
+            updateTimelineGeometry()
+            return
+        }
         let store = EmbeddingSpaceStore(db: state.db)
         Task {
             let overview = try? await Task.detached { try store.overview() }.value
-            if let overview { embeddingScene.update(overview: overview) }
+            if let overview {
+                embeddingScene.update(overview: overview)
+                interaction.registerTargets(in: embeddingScene.rootEntity)
+            }
         }
     }
 
     private func updateTimelineGeometry() {
+        guard state.activeSpatialScene == .timeline, !interaction.isManipulating else {
+            pendingGeometryUpdate = true
+            return
+        }
+        pendingGeometryUpdate = false
         timelineScene.update(snapshot: state.timeline.visibleSnapshot,
             selectedSessionKey: state.selectedSpatialSession?.key,
             enabledCategories: state.timeline.enabledCategories)
         timelineScene.updatePlayhead(normalized: playback.normalizedPlayhead)
+        interaction.registerTargets(in: timelineScene.rootEntity)
     }
 
     // MARK: - Selection & Hand Actions
 
-    private func handleSpatialTap(_ value: EntityTargetValue<SpatialTapGesture.Value>) {
+    private func handleSpatialTap(_ value: EntityTargetValue<SpatialTapGesture.Value>, focus: Bool = false) {
         if let comp = value.entity.components[TimelineSessionComponent.self] {
             let point = value.convert(value.location3D, from: .local, to: timelineScene.rootEntity)
             let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
             state.selectTimelineSession(key: comp.sessionKey,
                 near: playback.windowStart + Int64(fraction * playback.duration))
-            if let snap = timelineScene.currentSnapshot {
-                timelineScene.update(snapshot: snap, selectedSessionKey: comp.sessionKey, enabledCategories: state.timeline.enabledCategories)
-            }
+            if focus { interaction.focus(on: value.convert(value.location3D, from: .local, to: interaction.root)) }
             return
         }
 
@@ -180,6 +144,7 @@ struct ImmersiveVaultView: View {
             let localPt = value.convert(value.location3D, from: .local, to: embeddingScene.rootEntity)
             if let hit = embeddingScene.nearestPassage(to: localPt) {
                 state.selectSpatialPassage(embeddingId: hit.id)
+                if focus { interaction.focus(on: value.convert(value.location3D, from: .local, to: interaction.root)) }
                 embeddingScene.highlightSelection(
                     embeddingId: hit.id,
                     neighbors: state.selectedSpatialNeighbors
@@ -188,27 +153,13 @@ struct ImmersiveVaultView: View {
         }
     }
 
-    private func handleHandFrame(_ frame: SpatialHandFrame) {
-        switch frame.action {
-        case .pan3D(let delta):
-            state.spatialOffset += delta * 1.4
-        case .orbit(let dYaw, let dPitch):
-            state.spatialYaw += dYaw
-            state.spatialPitch = min(max(state.spatialPitch + dPitch, -1.1), 1.1)
-        case .twoHandScaleAndOrbit(let scaleFactor, let dYaw):
-            state.applySpatialScale(factor: scaleFactor)
-            state.spatialYaw += dYaw
-        case .doublePinchFocus:
-            state.bringCloser()
-        case .pinchTap, .none:
-            break
-        }
-    }
-
     // MARK: - Floating Spatial UI Attachments
 
     private var spatialControlDeck: some View {
         VStack(spacing: 12) {
+        Text(interaction.isManipulating ? "Moving archive" : "Pinch & drag to move · Two hands to zoom & rotate · Double pinch to focus")
+            .font(.caption)
+            .foregroundStyle(interaction.isManipulating ? .green : .secondary)
         HStack(spacing: 14) {
             Picker("3D Scene", selection: $state.activeSpatialScene) {
                 ForEach(SpatialSceneMode.allCases) { mode in
@@ -368,34 +319,4 @@ struct ImmersiveVaultView: View {
         }
     }
 
-    private var palmQuickActionPill: some View {
-        HStack(spacing: 10) {
-            Button {
-                state.voiceController.toggleRecording()
-            } label: {
-                Image(systemName: "mic.fill")
-            }
-            Button {
-                state.activeSpatialScene = state.activeSpatialScene == .timeline ? .embeddingSpace : .timeline
-            } label: {
-                Image(systemName: "arrow.triangle.2.circlepath")
-            }
-            Button {
-                state.resetSpatialTransform()
-            } label: {
-                Image(systemName: "scope")
-            }
-            Button {
-                Task {
-                    await dismissImmersiveSpace()
-                    state.isImmersiveOpen = false
-                }
-            } label: {
-                Image(systemName: "xmark")
-            }
-        }
-        .buttonStyle(.bordered)
-        .padding(10)
-        .glassBackgroundEffect()
-    }
 }

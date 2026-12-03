@@ -138,22 +138,36 @@ struct VisionTimelineControls: View {
 struct VisionTimelinePreview: View {
     @ObservedObject var state: VisionAppState
     @State private var scene = TimelineRealityScene()
+    @State private var placement = Entity()
+    @StateObject private var interaction = NativeSpatialInteractionController()
+    @State private var pendingGeometryUpdate = false
 
     var body: some View {
         RealityView { content in
-            scene.rootEntity.scale = SIMD3<Float>(repeating: 0.25)
-            scene.rootEntity.orientation = simd_quatf(angle: 0.35, axis: [1, 0, 0])
-            content.add(scene.rootEntity)
+            placement.scale = SIMD3<Float>(repeating: 0.25)
+            placement.orientation = simd_quatf(angle: 0.35, axis: [1, 0, 0])
+            placement.addChild(interaction.root)
+            interaction.root.addChild(scene.rootEntity)
+            content.add(placement)
+            interaction.install(in: content)
             updateGeometry()
         }
-        .gesture(SpatialTapGesture().targetedToAnyEntity().onEnded { value in
-            if let component = value.entity.components[TimelineSessionComponent.self] {
-                let point = value.convert(value.location3D, from: .local, to: scene.rootEntity)
-                let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
-                let timestamp = state.timeline.playback.windowStart + Int64(fraction * state.timeline.playback.duration)
-                state.selectTimelineSession(key: component.sessionKey, near: timestamp)
-            }
-        })
+        .gesture(
+            SpatialTapGesture(count: 2).targetedToAnyEntity()
+                .onEnded { select($0, focus: true) }
+                .exclusively(before: SpatialTapGesture().targetedToAnyEntity()
+                    .onEnded { select($0, focus: false) })
+        )
+        .modifier(TargetedArchiveGestureFallback(controller: interaction))
+        .overlay(alignment: .bottom) {
+            Text(interaction.isManipulating ? "Moving archive" : "Pinch & drag: move · Two hands: zoom & rotate · Double pinch: focus")
+                .font(.caption2).padding(6).background(.regularMaterial, in: Capsule())
+                .allowsHitTesting(false)
+        }
+        .onChange(of: interaction.isManipulating) { _, active in
+            if !active && pendingGeometryUpdate { updateGeometry() }
+        }
+        .onChange(of: state.spatialResetRevision) { _, _ in interaction.reset() }
         .onChange(of: state.timeline.revision) { _, _ in updateGeometry() }
         .onChange(of: state.timeline.enabledCategories) { _, _ in updateGeometry() }
         .onChange(of: state.timeline.enabledHarnesses) { _, _ in updateGeometry() }
@@ -167,9 +181,21 @@ struct VisionTimelinePreview: View {
         }
     }
 
+    private func select(_ value: EntityTargetValue<SpatialTapGesture.Value>, focus: Bool) {
+        guard let component = value.entity.components[TimelineSessionComponent.self] else { return }
+        let point = value.convert(value.location3D, from: .local, to: scene.rootEntity)
+        let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
+        let timestamp = state.timeline.playback.windowStart + Int64(fraction * state.timeline.playback.duration)
+        state.selectTimelineSession(key: component.sessionKey, near: timestamp)
+        if focus { interaction.focus(on: value.convert(value.location3D, from: .local, to: interaction.root)) }
+    }
+
     private func updateGeometry() {
+        guard !interaction.isManipulating else { pendingGeometryUpdate = true; return }
+        pendingGeometryUpdate = false
         scene.update(snapshot: state.timeline.visibleSnapshot,
             selectedSessionKey: state.selectedSpatialSession?.key,
             enabledCategories: state.timeline.enabledCategories)
+        interaction.registerTargets(in: scene.rootEntity)
     }
 }

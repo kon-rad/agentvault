@@ -93,17 +93,13 @@ public final class EmbeddingRealityScene {
             let pos = (pt.position - center) * uniformScale
             normalizedPositions[pt.id] = pos
 
-            var verts = vertsByHarness[pt.harness] ?? []
-            var idxs = idxByHarness[pt.harness] ?? []
-            let base = UInt32(verts.count)
+            let base = UInt32(vertsByHarness[pt.harness]?.count ?? 0)
             for k in 0..<6 {
-                verts.append(Vertex(position: pos + octOffsets[k], normal: octNormals[k]))
+                vertsByHarness[pt.harness, default: []].append(Vertex(position: pos + octOffsets[k], normal: octNormals[k]))
             }
             for t in octTris {
-                idxs.append(base + t)
+                idxByHarness[pt.harness, default: []].append(base + t)
             }
-            vertsByHarness[pt.harness] = verts
-            idxByHarness[pt.harness] = idxs
         }
 
         for (harness, verts) in vertsByHarness {

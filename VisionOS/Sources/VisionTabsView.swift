@@ -255,6 +255,7 @@ struct VisionTimelineTab: View {
                     }
                     .onChange(of: state.harnessFilter) { _, _ in state.reloadLocalState() }
                     Spacer()
+                    Button("Reset View", systemImage: "arrow.counterclockwise") { state.resetSpatialTransform() }
                     Button("Sync", systemImage: "arrow.clockwise") {
                         Task { await state.syncWithMac() }
                     }
