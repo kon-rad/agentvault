@@ -1,3 +1,4 @@
+#if os(macOS)
 import SwiftUI
 import MetalKit
 import AppKit
@@ -150,3 +151,4 @@ struct TimelineCanvasView: NSViewRepresentable {
         nsView.onDoubleClick = onDoubleClick
     }
 }
+#endif

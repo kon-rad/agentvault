@@ -241,6 +241,8 @@ struct ChatView: View {
         return state.sessions.filter { s in
             s.displayTitle.lowercased().contains(q)
                 || s.harness.lowercased().contains(q)
+                || s.machine.lowercased().contains(q)
+                || state.machineDisplayName(for: s.machine).lowercased().contains(q)
                 || (s.projectRoot?.lowercased().contains(q) ?? false)
                 || (s.model?.lowercased().contains(q) ?? false)
         }
@@ -388,6 +390,10 @@ struct ChatView: View {
                             .font(.title3.weight(.semibold))
                             .lineLimit(2)
                         HarnessBadge(harness: s.harness)
+                        MachineBadge(
+                            machineId: s.machine,
+                            displayName: state.machineDisplayName(for: s.machine)
+                        )
                         if let model = s.model, !model.isEmpty {
                             Text(model)
                                 .font(.caption.monospaced())

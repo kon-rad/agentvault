@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 @preconcurrency import AVFoundation
 import Vision
@@ -339,3 +340,4 @@ private final class CaptureFrameDelegate: NSObject, AVCaptureVideoDataOutputSamp
         }
     }
 }
+#endif

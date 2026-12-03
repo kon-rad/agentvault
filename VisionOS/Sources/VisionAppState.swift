@@ -110,11 +110,9 @@ public final class VisionAppState: ObservableObject {
         let database = try! VaultDatabase(path: replicaURL.path)
         let priceCatalog = PriceCatalog.load()
         var cfg = VaultConfig.load()
-        // Default Vision Pro voice LLM to m1max Tailscale Ollama if still pointing at localhost
-        if cfg.voice.llmEndpoint.host == "127.0.0.1" || cfg.voice.llmEndpoint.host == "localhost" {
-            if let remoteOllama = URL(string: "http://\(VaultSyncConstants.defaultTailscaleHost):11434/api/chat") {
-                cfg.voice.llmEndpoint = remoteOllama
-            }
+        let savedEndpoint = VaultRemoteEndpointStore.load()
+        if let host = savedEndpoint?.host {
+            Self.useCompanionForLocalVoiceEndpoint(config: &cfg, host: host)
         }
 
         self.db = database
@@ -123,7 +121,7 @@ public final class VisionAppState: ObservableObject {
         self.analyticsEngine = AnalyticsEngine(db: database, prices: priceCatalog, config: cfg)
         self.sessionDetailStore = SessionDetailStore(db: database, prices: priceCatalog)
 
-        if let saved = VaultRemoteEndpointStore.load() {
+        if let saved = savedEndpoint {
             self.endpoint = saved
             self.remoteClient = VaultRemoteClient(endpoint: saved)
             self.syncStatusText = "Paired with \(saved.host)"
@@ -189,6 +187,7 @@ public final class VisionAppState: ObservableObject {
             VaultRemoteEndpointStore.save(ep)
             self.endpoint = ep
             self.remoteClient = VaultRemoteClient(endpoint: ep)
+            Self.useCompanionForLocalVoiceEndpoint(config: &vaultConfig, host: ep.host)
             self.serverHostName = payload.host
             self.isOnline = true
             self.syncStatusText = "Paired — downloading thin replica..."
@@ -207,6 +206,15 @@ public final class VisionAppState: ObservableObject {
         isOnline = false
         syncStatusText = "Not paired with Mac"
         lastSyncError = nil
+    }
+
+    private static func useCompanionForLocalVoiceEndpoint(config: inout VaultConfig, host: String) {
+        guard config.voice.llmEndpoint.host == "127.0.0.1" || config.voice.llmEndpoint.host == "localhost" else { return }
+        var components = URLComponents(url: config.voice.llmEndpoint, resolvingAgainstBaseURL: false)
+        components?.host = host
+        if let endpoint = components?.url {
+            config.voice.llmEndpoint = endpoint
+        }
     }
 
     public func syncWithMac(fullReset: Bool = false) async {

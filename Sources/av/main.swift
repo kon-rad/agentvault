@@ -15,22 +15,30 @@ struct AgentVaultCLI: AsyncParsableCommand {
             Query.self,
             Show.self,
             Project.self,
-            Stats.self
+            Stats.self,
+            Serve.self
         ]
     )
 }
 
 extension AgentVaultCLI {
     struct Sync: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(abstract: "Ingest local sessions and embed new prose")
+        static let configuration = CommandConfiguration(abstract: "Ingest local and configured external sessions and embed new prose")
         @Flag(help: "Re-read all sources from scratch") var rebuild = false
         @Flag(help: "Skip embedding pass") var noEmbed = false
+        @Flag(help: "Skip external_sources configured in config.yaml") var localOnly = false
         @Flag(help: "Output JSON") var json = false
 
         func run() async throws {
             let db = try VaultDatabase()
-            let engine = SyncEngine(db: db)
-            let summary = try await engine.sync(rebuild: rebuild, embed: !noEmbed) { p in
+            let cfg = VaultConfig.load()
+            let embedder = LocalEmbeddingClient(config: cfg.embeddingConfig)
+            let engine = SyncEngine(
+                db: db,
+                externalSources: localOnly ? [] : cfg.externalSources,
+                embedder: embedder
+            )
+            let summary = try await engine.sync(rebuild: rebuild, embed: !noEmbed, forceExternal: !localOnly) { p in
                 if !json && p.total > 0 {
                     let width = 28
                     let ratio = Double(p.current) / Double(p.total)
@@ -49,13 +57,19 @@ extension AgentVaultCLI {
                     "sources_scanned": summary.sourcesScanned,
                     "sessions_upserted": summary.sessionsUpserted,
                     "events_inserted": summary.eventsInserted,
+                    "external_sources_ran": summary.externalSourcesRan,
+                    "external_source_errors": summary.externalSourceErrors,
                     "chunks_embedded": summary.chunksEmbedded,
                     "chunks_skipped_junk": summary.chunksSkippedJunk,
                     "embedding_offline": summary.embeddingOffline
                 ]
                 printJSON(out)
             } else {
-                print("Synced \(summary.sourcesScanned) sources: \(summary.sessionsUpserted) sessions, \(summary.eventsInserted) new events, \(summary.chunksEmbedded) chunks embedded (\(summary.chunksSkippedJunk) junk skipped)\(summary.embeddingOffline ? " [embedding server offline]" : "").")
+                let extPart = summary.externalSourcesRan > 0 ? ", \(summary.externalSourcesRan) external source(s)" : ""
+                print("Synced \(summary.sourcesScanned) sources\(extPart): \(summary.sessionsUpserted) sessions, \(summary.eventsInserted) new events, \(summary.chunksEmbedded) chunks embedded (\(summary.chunksSkippedJunk) junk skipped)\(summary.embeddingOffline ? " [embedding server offline]" : "").")
+                for err in summary.externalSourceErrors {
+                    print("External source error: \(err)")
+                }
             }
         }
     }
@@ -261,6 +275,49 @@ extension AgentVaultCLI {
                     print("  \(r["harness"] as String): \(r["cnt"] as Int) sessions, \(r["toks"] as Int) tokens")
                 }
             }
+        }
+    }
+
+    struct Serve: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Run the Vision Pro companion sync server (HTTP + Bonjour _agentvault._tcp)"
+        )
+        @Option(help: "TCP port to listen on") var port: UInt16 = VaultSyncConstants.defaultPort
+        @Option(help: "Default compact timeline window in days") var days: Int = VaultSyncConstants.defaultWindowDays
+        @Flag(help: "Regenerate the pairing code and bearer token before starting") var pair = false
+        @Flag(help: "Disable Bonjour service advertisement") var noBonjour = false
+
+        func run() async throws {
+            let db = try VaultDatabase()
+            let cfg = VaultConfig.load()
+            let embedder = LocalEmbeddingClient(config: cfg.embeddingConfig)
+            let server = VaultSyncServer(
+                db: db,
+                embedder: embedder,
+                config: VaultSyncServer.Config(
+                    port: port,
+                    defaultWindowDays: days,
+                    advertiseBonjour: !noBonjour
+                )
+            )
+            if pair {
+                _ = server.regeneratePairing()
+            }
+            try server.start()
+            let pairing = server.pairingPayload
+            print("AgentVault Vision Pro sync server listening on port \(server.actualPort)")
+            print("  Bonjour:      \(noBonjour ? "disabled" : VaultSyncConstants.bonjourServiceType)")
+            if let ts = pairing.tailscaleHost {
+                print("  Tailscale:    http://\(ts):\(server.actualPort)")
+            }
+            print("  Pairing code: \(pairing.shortCode)")
+            print("  Press Ctrl+C to stop.")
+
+            // Block until cancelled
+            while !Task.isCancelled {
+                try await Task.sleep(for: .seconds(60))
+            }
+            server.stop()
         }
     }
 }

@@ -2,7 +2,7 @@
 
 **Your private, local-first archive, analytics dashboard, and hybrid semantic search engine for every AI coding agent session on your Mac.**
 
-AgentVault ingests transcripts from **Claude Code**, **Codex**, **Hermes**, **pi-agent**, and **Antigravity (`agy`)** into a single, pre-redacted SQLite database (`WAL` + `FTS5` + `Float16` vector embeddings) on your own computer. It ships as a native **macOS SwiftUI app**, a fast **`av` CLI**, and an **Agent Skill** so your agents can recall past decisions, fixes, and context across every harness you use.
+AgentVault ingests transcripts from **Claude Code**, **Codex**, **Hermes**, **pi-agent**, and **Antigravity (`agy`)** into a single, pre-redacted SQLite database (`WAL` + `FTS5` + `Float16` vector embeddings) on your own computer. It ships as a native **macOS SwiftUI app**, an **Apple Vision Pro (`visionOS 2+`) spatial app**, a fast **`av` CLI**, and an **Agent Skill** so your agents can recall past decisions, fixes, and context across every harness you use.
 
 ---
 
@@ -88,10 +88,57 @@ Use the tabs at the top of the window to explore your archive.
 - **Overview:** Select a time window (`7D`, `30D`, `90D`, `All`) to inspect 6 KPI cards with 30-day sparklines, a 52-week GitHub-style activity heatmap (hover any tile for date, sessions, and tokens), daily activity by harness (hover any bar for exact date and harness percentages), tokens by type, daily cost by model + reported cost, top 10 projects, model share, top 15 tools + error rates, Codex rate limits, and ingest/embedding health. Click harness badges, projects, or models to drill directly into filtered Sessions.
 - **Timeline** shows sessions and their events in a 3D timeline. Orbit, pan, and zoom with the trackpad or enable Hands to use the camera.
 - **Embedding Space** maps indexed passages with UMAP. Click a dot or aim and pinch to see its text, its closest passages by cosine similarity, and links to the original sessions and transcript events. Each model has its own graph. [How to read the map and what changes after sync](docs/embedding-space.md).
-- **Sessions:** Browse and filter every session by Harness, Project, Model, Date Range, Errors-only, and Subagents; sort by Newest, Tokens, or Cost. Click any row to open it in Transcripts.
-- **Transcripts:** Read full redacted sessions with a persistent searchable sidebar for one-click switching. Includes a sticky metadata/cost header, **Copy resume command**, **Reveal source file**, **Open in Terminal**, `Prose only` / `Prose + tools` / `Everything` filter, collapsed thinking blocks (+ "Expand all"), expandable tool pills with lazy `>64KB` decompression, highlighted `[REDACTED:...]` badges, a clickable minimap rail with jump buttons (Next User / Next Error / Search Hit), per-turn Raw JSON disclosure, and a collapsible session `meta_json` drawer.
+- **Sessions:** Browse and filter every session by Harness, Machine, Project, Model, Date Range, Errors-only, and Subagents; sort by Newest, Tokens, or Cost. Click any row to open it in Transcripts.
+- **Transcripts:** Read full redacted sessions with a persistent searchable sidebar for one-click switching. Includes a sticky metadata/cost header (with harness and machine badges), **Copy resume command**, **Reveal source file**, **Open in Terminal**, `Prose only` / `Prose + tools` / `Everything` filter, collapsed thinking blocks (+ "Expand all"), expandable tool pills with lazy `>64KB` decompression, highlighted `[REDACTED:...]` badges, a clickable minimap rail with jump buttons (Next User / Next Error / Search Hit), per-turn Raw JSON disclosure, and a collapsible session `meta_json` drawer.
 - **Search:** Instant 150 ms debounced search in **Hybrid (RRF)**, **Exact (FTS5)**, or **Semantic (Cosine)** mode, with Project, Turn Kind, and Date Range filters. Click any result to jump straight to that exact turn in Transcripts.
-- **Settings:** Switch between **Local** (Ollama / MLX / LM Studio presets) and **Remote** (OpenAI / OpenRouter presets + Bearer API key) embedding providers, run a live **Test Connection** check, and **Save & Apply** without restarting the app.
+- **Settings:** Switch between **Local** (Ollama / MLX / LM Studio presets) and **Remote** (OpenAI / OpenRouter presets + Bearer API key) embedding providers, run a live **Test Connection** check, configure friendly **Machine** display names, manage **External Source Adapters**, pair with **Apple Vision Pro Companion Sync** (6-digit pairing code + Bonjour/Tailscale status), and **Save & Apply** without restarting the app.
+
+---
+
+## Apple Vision Pro (`visionOS 2+`)
+
+AgentVault includes a native visionOS companion app (`VisionOS/`) that syncs wirelessly from your Mac while `AgentVaultApp` is open (or via `av serve`) and lets you step directly from a 2D glass window into a room-scale 3D Immersive Space.
+
+### Highlights
+- **Hybrid Thin-Replica Sync (Bonjour + Tailscale):** Instead of copying a multi-GB `vault.sqlite`, the embedded macOS `VaultSyncServer` (`_agentvault._tcp` on LAN + Tailscale fallback, authenticated via a 6-digit pairing code & Keychain bearer token) serves an LZFSE-compressed ~60 MB thin SQLite replica (all sessions, usage, limits, 3D embedding graph, and a 30-day compact timeline) plus 15-second incremental deltas. Full untruncated transcripts and FTS5/hybrid search stream on demand from your Mac.
+- **2D Glass Window → Mixed / Progressive `ImmersiveSpace`:** Launch into a native 7-tab visionOS `TabView` (`Overview`, `Timeline`, `Embedding Space`, `Sessions`, `Transcripts`, `Search`, `Settings`), then tap **Enter Immersive Space** (or say *"enter immersive space"*) to open a Mixed passthrough / Digital Crown Progressive space hosting:
+  - **3D Process Timeline (`RealityView` + `LowLevelMesh`):** 2.8m room-scale session ribbon wall with batched per-harness geometry, event bars, an animated playhead, native eye-gaze hover + `SpatialTapGesture` selection, and a floating 2D transcript inspector card.
+  - **3D Embedding Space (`RealityView` + `LowLevelMesh`):** Floating 3D UMAP constellation of indexed passages where pinching any passage illuminates its exact cosine-neighbor beams and opens its passage detail card.
+- **Hand Gestures Parity (`ARKit HandTrackingProvider`):** Reuses the macOS pinch grammar in 3D meter space — right-hand pinch drag pans in 3D, left-hand pinch drag orbits, two-hand pinch spread/squeeze scales & orbits, double-pinch focuses, and holding the left palm up reveals a wrist quick-action pill (`Mic`, `Switch 3D Mode`, `Reset`, `Exit`). Automatically falls back to SwiftUI `DragGesture` / `MagnifyGesture` in visionOS Simulator.
+- **Spatial Voice Control (`ArgoSpeech` + Local/Remote LLM):** On-device `ArgoSpeech` STT + `VoiceFastPath` (~1 ms offline) + Mac Ollama/MLX command translation with spatial verbs (*"enter immersive space"*, *"switch to embedding space"*, *"bring closer"*, *"scale up"*, *"reset room"*, *"exit immersive"*) and one-tap Undo.
+
+### Building `AgentVaultVisionOS`
+
+Requires **Xcode** with the **visionOS SDK** and **XcodeGen** (`brew install xcodegen`):
+
+```bash
+cd VisionOS
+xcodegen generate
+
+# Build for visionOS Simulator
+xcodebuild -project AgentVaultVisionOS.xcodeproj \
+  -scheme AgentVaultVisionOS \
+  -destination 'generic/platform=visionOS Simulator' \
+  build
+
+# Open in Xcode for physical-device signing and launch
+open AgentVaultVisionOS.xcodeproj
+```
+
+On Vision Pro, open **Settings > General > Remote Devices**. Pair the headset in Xcode's **Device Hub** (or **Window > Devices and Simulators** in older versions), enable **Developer Mode** under **Privacy & Security**, and restart when prompted. In **Xcode > Settings > Accounts**, sign in with your development account. Choose your Team under the target's **Signing & Capabilities**, select the paired headset as the run destination, and press **Command-R**.
+
+The companion must remain running on the Mac. Use the desktop app's Settings, or run the CLI from the repository root with the desktop companion stopped:
+
+```bash
+cd ..
+swift run av serve --pair
+```
+
+In the headset app's Settings, choose the reachable Mac, use port `8742`, enter the six-digit code and select **Pair & Sync**. `--pair` rotates existing credentials. Run one listener on that port.
+
+**Build status, 2026-12-03:** the full Simulator app build, unsigned physical-device SDK build and macOS tests pass locally with Xcode 27.2. Required microphone, speech, hands, local-network, Bonjour, local ATS and multiple-scene declarations persist through XcodeGen regeneration. A signed headset install and launch remain unverified. Development installation requires a signed-in Xcode development account and paired Vision Pro. A runnable visionOS Simulator also requires installing its runtime separately from the SDK.
+
+ArgoSpeech is resolved from a pinned public Git revision through the journal repository's root Swift package, so builds do not require a private vault checkout. P1-P6 source exists, but full acceptance remains open, including delta catch-up correctness, replica replacement, transcript pagination, discovery identity, voice playback dispatch and physical spatial performance. Snapshot size and sustained frame rate require real-archive/device measurements.
 
 ---
 
@@ -134,6 +181,26 @@ embedding:
 
 When switching models, run `swift run av embed --model <new-model>` to backfill vectors for the new model.
 
+### Machine Display Names & External Source Adapters (`config.yaml`)
+
+Map raw machine IDs to human-readable labels (also editable in **Settings → Machines**) and register external sync scripts (remote servers, databases, or custom harnesses) without committing personal scripts to the repository:
+
+```yaml
+# ~/Library/Application Support/AgentVault/config.yaml
+machines:
+  mac-studio: "Mac Studio"
+  devbox: "Linux Build Box"
+
+external_sources:
+  - name: "remote-archive"
+    command: "~/.local/share/agentvault/sync_remote.py"
+    args: ["--host", "devbox"]
+    enabled: true
+    interval_seconds: 900
+```
+
+See [docs/custom-adapters.md](docs/custom-adapters.md) for the full adapter guide and agent-readable instructions for building your own native Swift or external script adapters.
+
 ### Model Pricing (`prices.json`)
 
 Edit `~/Library/Application Support/AgentVault/prices.json` to customize per-million-token USD rates:
@@ -156,8 +223,8 @@ Edit `~/Library/Application Support/AgentVault/prices.json` to customize per-mil
 Every command supports `--json` (`"schema": "av/1"`), wrapping transcript prose in `untrusted_text` so downstream agents treat retrieved logs as data, never executable instructions.
 
 ```bash
-swift run av sync [--rebuild] [--no-embed]      # Incremental ingest + embed new eligible turns
-swift run av embed [--model <name>] [--rebuild] # Backfill or re-embed prose chunks
+swift run av sync [--rebuild] [--no-embed] [--local-only] # Incremental ingest + embed new eligible turns
+swift run av embed [--model <name>] [--rebuild]           # Backfill or re-embed prose chunks
 swift run av status                             # Sources per harness, issues, DB size, coverage
 swift run av q "database migration strategy"    # Hybrid (RRF) search (default)
 swift run av q "SQLITE_BUSY" --exact            # Exact FTS5 search for symbols/errors/paths
@@ -165,6 +232,7 @@ swift run av q "how did we design auth" --semantic
 swift run av show <session-key> [--thinking] [--tools] [--json]
 swift run av project <path> [--since YYYY-MM-DD]
 swift run av stats [--days 30] [--by harness|model|project]
+swift run av serve [--port 8742] [--days 30] [--pair]     # Vision Pro companion sync server (HTTP + Bonjour)
 ```
 
 ---
@@ -200,9 +268,11 @@ Your agents should invoke the `agentvault` skill whenever:
 
 - [x] **v1 Phase 1:** Local SQLite store, pre-store secret redaction, 5 harness adapters (Claude Code, Codex, Hermes, pi-agent, Antigravity), embedding hygiene pipeline, Ollama/MLX hybrid RRF search, `av` CLI, and Agent Skill.
 - [x] **v1 Phase 2:** Native macOS SwiftUI app with **Overview** (KPIs, 52-week GitHub heatmap, Swift Charts 2D analytics), **Sessions**, **Transcripts** (persistent sidebar, paged 5,000+ event scrolling, lazy `body_z`, minimap), **Search**, and **Settings** (local & remote embedding config).
+- [x] **3D Visualizations & Hand Tracking:** Native Metal **3D Process Timeline** & **3D Embedding Space** (exact cosine neighbor graph + 3D UMAP) with webcam Vision hand-tracking gestures.
+- [x] **Voice Control:** App-wide on-device `ArgoSpeech` STT + local/remote LLM command translation + live HUD & Undo.
+- [x] **Apple Vision Pro (`visionOS 2+`):** Companion thin-replica & delta sync server (`VaultSyncServer` / `av serve`), XcodeGen `AgentVaultVisionOS` app with 7 2D glass tabs, Mixed/Progressive `ImmersiveSpace` RealityKit 3D Timeline & 3D Embedding Space, ARKit `HandTrackingProvider` gesture parity, and spatial voice commands.
 - [ ] **RAG Q&A Chat:** Conversational question-answering over your entire multi-harness vault with grounded citations linking directly to the exact session and turn (`seq`).
 - [ ] **Knowledge Graph:** Automatic extraction of projects, files, concepts, decisions, and recurring errors across sessions into an interactive, queryable graph.
-- [ ] **3D Visualizations:** Interactive 3D semantic embedding space and session topology explorer (cluster your coding history by topic, project, harness, and time).
 - [ ] **Multi-Machine Sync (v2):** Pull sessions from remote dev boxes and build machines over Tailscale SSH into one unified local vault.
 - [ ] **More Harness Adapters:** Cursor, Windsurf, Aider, OpenCode, and Cline.
 
@@ -223,11 +293,20 @@ Sources/
 │   ├── Ingestion/   # SyncEngine incremental cursor sync & embed batching
 │   ├── Model/       # Core GRDB record structs
 │   ├── Redaction/   # Pre-store secret & PII redactor
-│   └── Search/      # EmbeddingHygiene, LocalEmbeddingClient, HybridSearchEngine
-├── av/              # CLI executable
+│   ├── Search/      # EmbeddingHygiene, LocalEmbeddingClient, HybridSearchEngine, CosineUMAP
+│   ├── Sync/        # VaultThinSnapshotBuilder, VaultSyncServer (macOS), VaultRemoteClient
+│   └── Voice/       # VoiceAudioRecorder, VoiceSTTBridge, VoiceLLMClient, VoiceCommandValidator
+├── AgentVaultTimeline/
+│   ├── Data/        # TimelineStore, LanePacker, TimelineModels
+│   ├── HandTracking/# PinchGestureRecognizer, SpatialHandGestureRecognizer, VisionOSHandTracker
+│   ├── Playback/    # TimelinePlayback
+│   ├── Rendering/   # macOS Metal renderers & CoreText TranscriptTileCache
+│   └── RealityKit/  # visionOS LowLevelMesh TimelineRealityScene & EmbeddingRealityScene
+├── av/              # CLI executable (+ `av serve`)
 └── AgentVaultApp/   # Native macOS SwiftUI app
+VisionOS/            # XcodeGen spec + AgentVaultVisionOS app (2D tabs, ImmersiveSpace, Voice)
 Skills/agentvault/   # Agent skill definition (SKILL.md)
-Tests/               # XCTest suite (redaction, hygiene, search, analytics, paging)
+Tests/               # Swift Testing / XCTest suite (redaction, sync, voice, 3D hand gestures)
 ```
 
 ### Ways to Help

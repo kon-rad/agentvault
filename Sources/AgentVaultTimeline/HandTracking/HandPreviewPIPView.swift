@@ -1,3 +1,4 @@
+#if os(macOS)
 import SwiftUI
 @preconcurrency import AVFoundation
 import AppKit
@@ -354,3 +355,4 @@ private final class CameraPreviewHostView: NSView {
         CATransaction.commit()
     }
 }
+#endif

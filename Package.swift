@@ -4,7 +4,8 @@ import PackageDescription
 let package = Package(
     name: "AgentVault",
     platforms: [
-        .macOS(.v15)
+        .macOS(.v15),
+        .visionOS(.v2)
     ],
     products: [
         .library(name: "AgentVaultCore", targets: ["AgentVaultCore"]),
@@ -14,13 +15,15 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift", from: "6.0.0"),
-        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0")
+        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
+        .package(url: "https://github.com/kon-rad/luminalog-oss.git", revision: "7551b970a7caf087ac290842efd9d346bbde9b1d")
     ],
     targets: [
         .target(
             name: "AgentVaultCore",
             dependencies: [
-                .product(name: "GRDB", package: "GRDB.swift")
+                .product(name: "GRDB", package: "GRDB.swift"),
+                .product(name: "ArgoSpeech", package: "luminalog-oss")
             ]
         ),
         .target(
@@ -41,7 +44,8 @@ let package = Package(
             name: "AgentVaultApp",
             dependencies: [
                 "AgentVaultCore",
-                "AgentVaultTimeline"
+                "AgentVaultTimeline",
+                .product(name: "ArgoSpeech", package: "luminalog-oss")
             ],
             linkerSettings: [
                 .unsafeFlags([

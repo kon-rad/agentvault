@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import Metal
 import MetalKit
@@ -529,3 +530,4 @@ public final class TimelineMetalRenderer: NSObject, MTKViewDelegate {
         cmdBuf.commit()
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if os(macOS)
 import AgentVaultCore
 import SwiftUI
 
@@ -467,3 +468,4 @@ public struct EmbeddingSpacePageView: View {
         }
     }
 }
+#endif

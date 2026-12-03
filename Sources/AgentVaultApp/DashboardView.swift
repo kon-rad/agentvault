@@ -54,7 +54,7 @@ struct DashboardView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Picker("Range", selection: $vm.range) {
+                Picker("Range", selection: $state.dashboardRange) {
                     ForEach(DashboardRange.allCases) { r in
                         Text(r.rawValue).tag(r)
                     }
@@ -62,7 +62,8 @@ struct DashboardView: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .frame(width: 220)
-                .onChange(of: vm.range) { _, _ in
+                .onChange(of: state.dashboardRange) { _, newRange in
+                    vm.range = newRange
                     vm.refresh()
                 }
 
@@ -107,7 +108,10 @@ struct DashboardView: View {
             }
         }
         .onAppear {
-            if vm.snapshot == nil {
+            if vm.range != state.dashboardRange {
+                vm.range = state.dashboardRange
+                vm.refresh()
+            } else if vm.snapshot == nil {
                 vm.refresh()
             }
         }

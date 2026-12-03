@@ -536,8 +536,8 @@ struct VisionSearchTab: View {
 
 struct VisionSettingsTab: View {
     @ObservedObject var state: VisionAppState
-    @State private var hostInput: String = VaultSyncConstants.defaultTailscaleHost
-    @State private var tailscaleInput: String = VaultSyncConstants.defaultTailscaleHost
+    @State private var hostInput: String = ""
+    @State private var tailscaleInput: String = ""
     @State private var portInput: String = "\(VaultSyncConstants.defaultPort)"
     @State private var codeInput: String = ""
 

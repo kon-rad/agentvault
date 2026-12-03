@@ -1,0 +1,235 @@
+import Foundation
+import Testing
+import GRDB
+@testable import AgentVaultCore
+
+@Suite("Vision Pro Companion Sync (P1)")
+struct VaultSyncTests {
+    @Test("A remote endpoint only contacts the configured Mac and explicit fallback")
+    func endpointHasNoSharedMachineFallback() {
+        let endpoint = VaultRemoteEndpoint(host: "studio.local", token: "test-token")
+        #expect(endpoint.candidateBaseURLs().map(\.host) == ["studio.local"])
+        let withFallback = VaultRemoteEndpoint(host: "studio.local", tailscaleHost: "studio.example.ts.net", token: "test-token")
+        #expect(withFallback.candidateBaseURLs().map(\.host) == ["studio.local", "studio.example.ts.net"])
+    }
+
+    @Test("LZFSE compression round-trips binary payloads cleanly")
+    func compressionRoundTrip() throws {
+        let sample = Data(String(repeating: "AgentVault spatial timeline data 1234567890\n", count: 500).utf8)
+        let compressed = try VaultSyncCompression.compress(sample)
+        #expect(compressed.count < sample.count)
+        let restored = try VaultSyncCompression.decompress(compressed)
+        #expect(restored == sample)
+    }
+
+    @Test("Thin snapshot builder strips raw_json/body_z/vectors while preserving sessions, usage, and embedding graph")
+    func thinSnapshotBuilderStripsBloat() throws {
+        let source = try VaultDatabase.inMemory()
+        let now = Int64(Date().timeIntervalSince1970)
+        let oldTs = now - 60 * 86_400
+
+        try source.dbPool.write { db in
+            let s1 = SessionRecord(
+                key: "claude-code:m1max:s1",
+                harness: "claude-code",
+                machine: "m1max",
+                nativeId: "s1",
+                title: "Recent Vision Pro Session",
+                startedAt: now - 3600,
+                endedAt: now - 100,
+                eventCount: 2,
+                inputTokens: 1200,
+                outputTokens: 800
+            )
+            try s1.insert(db)
+
+            let longText = String(repeating: "A", count: 5000)
+            let eRecent = EventRecord(
+                id: 10,
+                key: "e-recent",
+                sessionKey: s1.key,
+                seq: 1,
+                ts: now - 1800,
+                kind: "user",
+                text: longText,
+                bodyZ: Data(repeating: 7, count: 1024),
+                rawJson: "{\"huge\": \"\(longText)\"}"
+            )
+            try eRecent.insert(db)
+
+            let eOldUnreferenced = EventRecord(
+                id: 11,
+                key: "e-old-unreferenced",
+                sessionKey: s1.key,
+                seq: 2,
+                ts: oldTs,
+                kind: "assistant",
+                text: "old unreferenced event",
+                rawJson: "{\"old\": true}"
+            )
+            try eOldUnreferenced.insert(db)
+
+            let u1 = UsageRecord(key: "u1", sessionKey: s1.key, ts: now - 1800, model: "claude-sonnet-4", inputTokens: 1200, outputTokens: 800)
+            try u1.insert(db)
+
+            // Add one graphed passage with a 4-dim vector
+            var vecBytes = Data()
+            for v: Float in [1, 0, 0, 0] {
+                withUnsafeBytes(of: v.bitPattern.littleEndian) { vecBytes.append(contentsOf: $0) }
+            }
+            try db.execute(sql: """
+                INSERT INTO event_embeddings(id, event_id, session_key, chunk_index, content_hash, model, dims, vector, created_at, indexed_text)
+                VALUES (100, 10, ?, 0, 'hash1', 'test-model', 4, ?, ?, 'Recent Vision Pro passage')
+                """, arguments: [s1.key, vecBytes, now])
+            try db.execute(sql: """
+                UPDATE passage_graph_groups SET fitted_revision = revision, valid_count = 1 WHERE model = 'test-model' AND dims = 4
+                """)
+            let groupId = try Int64.fetchOne(db, sql: "SELECT id FROM passage_graph_groups WHERE model = 'test-model' AND dims = 4")!
+            try db.execute(sql: """
+                INSERT INTO passage_graph_points(embedding_id, group_id, x, y, z, neighbors)
+                VALUES (100, ?, 0.25, -0.5, 0.75, ?)
+                """, arguments: [groupId, Data()])
+        }
+
+        let outURL = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("thin-snapshot-test-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: outURL) }
+
+        let stats = try VaultThinSnapshotBuilder().buildThinSnapshot(from: source, to: outURL, windowDays: 30)
+        #expect(stats.sessionCount == 1)
+        #expect(stats.eventCount == 1) // old unreferenced event excluded
+        #expect(stats.usageCount == 1)
+        #expect(stats.graphPointCount == 1)
+        #expect(stats.uncompressedBytes > 0)
+
+        let replica = try VaultDatabase(path: outURL.path)
+        try replica.dbPool.read { db in
+            let row = try Row.fetchOne(db, sql: "SELECT text, raw_json, body_z FROM events WHERE key = 'e-recent'")!
+            let txt: String = row["text"]
+            #expect(txt.count == VaultThinSnapshotBuilder.maxPreviewChars)
+            #expect(row["raw_json"] == nil)
+            #expect(row["body_z"] == nil)
+
+            let vec: Data = try Data.fetchOne(db, sql: "SELECT vector FROM event_embeddings WHERE id = 100")!
+            #expect(vec.isEmpty)
+        }
+
+        // Verify EmbeddingSpaceStore reads the thin replica cleanly without refitting UMAP
+        let overview = try EmbeddingSpaceStore(db: replica).overview()
+        #expect(overview.points.count == 1)
+        #expect(overview.points[0].id == 100)
+        #expect(overview.points[0].position == SIMD3<Float>(0.25, -0.5, 0.75))
+    }
+
+    @Test("VaultSyncServer and VaultRemoteClient complete pairing, thin snapshot, delta merge, on-demand transcript, and search")
+    func serverClientEndToEnd() async throws {
+        let serverDB = try VaultDatabase.inMemory()
+        let now = Int64(Date().timeIntervalSince1970)
+        try await serverDB.dbPool.write { db in
+            let s1 = SessionRecord(
+                key: "codex:m1max:sess-alpha",
+                harness: "codex",
+                machine: "m1max",
+                nativeId: "sess-alpha",
+                title: "Build VisionOS Spatial Timeline",
+                startedAt: now - 600,
+                endedAt: now - 60,
+                eventCount: 1
+            )
+            try s1.insert(db)
+            let e1 = EventRecord(
+                id: 1,
+                key: "ev-1",
+                sessionKey: s1.key,
+                seq: 1,
+                ts: now - 300,
+                kind: "user",
+                text: "Implement RealityKit LowLevelMesh timeline for Vision Pro with full transcript body " + String(repeating: "X", count: 400)
+            )
+            try e1.insert(db)
+        }
+
+        let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("sync-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let server = VaultSyncServer(
+            db: serverDB,
+            config: VaultSyncServer.Config(
+                port: 0,
+                defaultWindowDays: 30,
+                tailscaleHost: nil,
+                pairingFileURL: tmpDir.appendingPathComponent("pairing.json"),
+                snapshotCacheDirectory: tmpDir.appendingPathComponent("cache", isDirectory: true),
+                advertiseBonjour: false
+            )
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let port = server.actualPort
+        #expect(port > 0)
+
+        // 1. Pair using 6-digit short code
+        let paired = try await VaultRemoteClient.pair(host: "127.0.0.1", port: port, code: server.pairingPayload.shortCode)
+        #expect(paired.token == server.pairingPayload.token)
+
+        let client = VaultRemoteClient(endpoint: VaultRemoteEndpoint(host: "127.0.0.1", tailscaleHost: nil, port: port, token: paired.token))
+
+        // 2. Health check
+        let health = try await client.health()
+        #expect(health.status == "ok")
+        #expect(health.sessionCount == 1)
+
+        // 3. Download thin snapshot
+        let replicaURL = tmpDir.appendingPathComponent("replica.sqlite")
+        let bytes = try await client.downloadThinSnapshot(windowDays: 30, into: replicaURL)
+        #expect(bytes > 0)
+
+        let replicaDB = try VaultDatabase(path: replicaURL.path)
+        let replicaSessions = try await replicaDB.dbPool.read { db in try SessionRecord.fetchAll(db) }
+        #expect(replicaSessions.count == 1)
+
+        // 4. Insert a new session + event on server and pull delta
+        try await serverDB.dbPool.write { db in
+            let s2 = SessionRecord(
+                key: "hermes:m1max:sess-beta",
+                harness: "hermes",
+                machine: "m1max",
+                nativeId: "sess-beta",
+                title: "Live Delta Session",
+                startedAt: now + 5,
+                endedAt: now + 10,
+                eventCount: 1
+            )
+            try s2.insert(db)
+            let e2 = EventRecord(
+                id: 2,
+                key: "ev-2",
+                sessionKey: s2.key,
+                seq: 1,
+                ts: now + 10,
+                kind: "assistant",
+                text: "Delta synced cleanly"
+            )
+            try e2.insert(db)
+        }
+
+        let delta = try await client.pullDelta(sinceTs: now, graphRevision: health.embeddingGraphRevision, into: replicaDB)
+        #expect(delta.sessionsMerged >= 1)
+        #expect(delta.eventsMerged >= 1)
+
+        let countAfterDelta = try await replicaDB.dbPool.read { db in try SessionRecord.fetchCount(db) }
+        #expect(countAfterDelta == 2)
+
+        // 5. On-demand full transcript fetch restores untruncated text
+        let fullEvents = try await client.fetchSessionEvents(sessionKey: "codex:m1max:sess-alpha", cacheInto: replicaDB)
+        #expect(fullEvents.events.count == 1)
+        #expect((fullEvents.events[0].text?.count ?? 0) > 400)
+
+        // 6. Remote exact FTS5 search
+        let searchResp = try await client.search(request: VaultSyncSearchRequest(query: "LowLevelMesh", mode: .exact))
+        #expect(searchResp.hits.count == 1)
+        #expect(searchResp.hits[0].sessionKey == "codex:m1max:sess-alpha")
+    }
+}

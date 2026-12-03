@@ -82,6 +82,24 @@ struct HarnessBadge: View {
     }
 }
 
+struct MachineBadge: View {
+    let machineId: String
+    let displayName: String
+
+    var body: some View {
+        Label(displayName, systemImage: "desktopcomputer")
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.secondary.opacity(0.12))
+            .foregroundStyle(.secondary)
+            .overlay(Capsule().stroke(Color.secondary.opacity(0.25), lineWidth: 0.5))
+            .clipShape(Capsule())
+            .lineLimit(1)
+            .help(displayName == machineId ? "Machine: \(machineId)" : "\(displayName) (id: \(machineId))")
+    }
+}
+
 /// Renders transcript prose with fenced code blocks, Markdown formatting, and highlighted `[REDACTED:...]` badges.
 struct RichTranscriptTextView: View {
     let text: String

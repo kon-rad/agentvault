@@ -10,7 +10,8 @@ packages:
   AgentVault:
     path: ..
   ArgoSpeech:
-    path: ../../../../Areas/argo/argo-apps/argo/luminalog-oss/ArgoSpeech
+    url: https://github.com/kon-rad/luminalog-oss.git
+    revision: 7551b970a7caf087ac290842efd9d346bbde9b1d
 
 targets:
   AgentVaultVisionOS:

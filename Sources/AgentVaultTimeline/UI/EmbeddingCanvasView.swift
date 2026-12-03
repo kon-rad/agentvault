@@ -1,3 +1,4 @@
+#if os(macOS)
 import SwiftUI
 import MetalKit
 
@@ -93,3 +94,4 @@ private struct PassageSurface: NSViewRepresentable {
         }
     }
 }
+#endif

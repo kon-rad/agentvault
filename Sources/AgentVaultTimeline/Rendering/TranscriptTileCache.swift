@@ -2,7 +2,6 @@ import Foundation
 import Metal
 import CoreGraphics
 import CoreText
-import AppKit
 
 /// Background CoreText-to-MTLTexture LRU cache for Tier-2 close-zoom transcript rendering.
 /// Bounded to `maxTiles` (~48 MB VRAM at 24 × 1024×512 RGBA8) so memory never grows unbounded.
@@ -170,19 +169,19 @@ final class TranscriptTileCache {
             ctx.fill(CGRect(x: 0, y: 0, width: width, height: 42))
 
             // Draw header text
-            let headerFont = NSFont.monospacedSystemFont(ofSize: 16, weight: .bold)
+            let headerFont = Self.makeMonospaceFont(size: 16, bold: true)
             let headerText = "[\(harness.uppercased())]  \(title)\(model.isEmpty ? "" : "  •  \(model)")"
             drawTextLine(
                 ctx: ctx,
                 text: String(headerText.prefix(96)),
                 font: headerFont,
-                color: NSColor(white: 0.96, alpha: 1.0),
+                color: CGColor(colorSpace: cs, components: [0.96, 0.96, 0.96, 1.0])!,
                 rect: CGRect(x: 16, y: 10, width: CGFloat(width - 32), height: 24)
             )
 
             // Draw transcript lines in two columns if many, or single clean readable column
-            let bodyFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-            let tagFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
+            let bodyFont = Self.makeMonospaceFont(size: 13, bold: false)
+            let tagFont = Self.makeMonospaceFont(size: 11, bold: true)
             let rowHeight: CGFloat = 22
             let maxRows = min(lines.count, Int((CGFloat(height) - 56) / rowHeight))
 
@@ -219,12 +218,7 @@ final class TranscriptTileCache {
                     ctx: ctx,
                     text: tag,
                     font: tagFont,
-                    color: NSColor(
-                        red: CGFloat(rgb.x),
-                        green: CGFloat(rgb.y),
-                        blue: CGFloat(rgb.z),
-                        alpha: 1.0
-                    ),
+                    color: CGColor(colorSpace: cs, components: [CGFloat(rgb.x), CGFloat(rgb.y), CGFloat(rgb.z), 1.0])!,
                     rect: CGRect(x: 28, y: y + 3, width: 132, height: rowHeight - 4)
                 )
 
@@ -235,7 +229,7 @@ final class TranscriptTileCache {
                     ctx: ctx,
                     text: body,
                     font: bodyFont,
-                    color: NSColor(white: 0.90, alpha: 0.96),
+                    color: CGColor(colorSpace: cs, components: [0.90, 0.90, 0.90, 0.96])!,
                     rect: CGRect(x: 164, y: y + 2, width: CGFloat(width - 180), height: rowHeight - 3)
                 )
             }
@@ -245,7 +239,7 @@ final class TranscriptTileCache {
                     ctx: ctx,
                     text: "No text turns in selected window",
                     font: bodyFont,
-                    color: NSColor(white: 0.55, alpha: 1.0),
+                    color: CGColor(colorSpace: cs, components: [0.55, 0.55, 0.55, 1.0])!,
                     rect: CGRect(x: 24, y: 64, width: 400, height: 24)
                 )
             }
@@ -256,24 +250,34 @@ final class TranscriptTileCache {
         return success ? data : nil
     }
 
+    private nonisolated static func makeMonospaceFont(size: CGFloat, bold: Bool) -> CTFont {
+        let base = CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil)
+            ?? CTFontCreateWithName("Menlo" as CFString, size, nil)
+        if bold,
+           let boldFont = CTFontCreateCopyWithSymbolicTraits(base, size, nil, .boldTrait, .boldTrait) {
+            return boldFont
+        }
+        return base
+    }
+
     private nonisolated static func drawTextLine(
         ctx: CGContext,
         text: String,
-        font: NSFont,
-        color: NSColor,
+        font: CTFont,
+        color: CGColor,
         rect: CGRect
     ) {
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: color
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorAttributeName: color
         ]
-        let attrStr = NSAttributedString(string: text, attributes: attrs)
+        let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!
         let ctLine = CTLineCreateWithAttributedString(attrStr)
 
         ctx.saveGState()
         // CoreText expects an unflipped text matrix
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        ctx.textPosition = CGPoint(x: rect.minX, y: rect.minY + font.ascender)
+        ctx.textPosition = CGPoint(x: rect.minX, y: rect.minY + CTFontGetAscent(font))
         CTLineDraw(ctLine, ctx)
         ctx.restoreGState()
     }
