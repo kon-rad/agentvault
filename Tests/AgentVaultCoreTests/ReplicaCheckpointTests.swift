@@ -58,6 +58,22 @@ struct ReplicaCheckpointTests {
         #expect(try installed.dbPool.read { try SessionRecord.fetchCount($0) } == 0)
     }
 
+    @Test("Pairing stores a validated durable Bonjour name and reads older payloads")
+    func durablePairingHostname() throws {
+        func payload(_ name: String?) -> VaultSyncPairingPayload {
+            VaultSyncPairingPayload(host: "Fixture", tailscaleHost: nil, port: 8742,
+                token: "fixture", shortCode: "123456", createdAt: 1, localHostname: name)
+        }
+        #expect(payload("Studio-Mac.local").preferredConnectionHost(fallback: "192.0.2.1") == "studio-mac.local")
+        for name in [nil, "https://evil.example", "elsewhere.example", "bad name.local", "bad..local", "-bad.local"] {
+            #expect(payload(name).preferredConnectionHost(fallback: "192.0.2.1") == "192.0.2.1")
+        }
+        let old = Data(#"{"host":"Fixture","port":8742,"token":"fixture","shortCode":"123456","createdAt":1}"#.utf8)
+        let decoded = try JSONDecoder().decode(VaultSyncPairingPayload.self, from: old)
+        #expect(decoded.localHostname == nil)
+        #expect(decoded.preferredConnectionHost(fallback: "192.0.2.1") == "192.0.2.1")
+    }
+
     @Test("Dense same-second timeline pages preserve all events and full text lengths")
     func denseTimelinePages() async throws {
         let source = try VaultDatabase.inMemory()

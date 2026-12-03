@@ -1,11 +1,17 @@
 import SwiftUI
+import RealityKit
+import AgentVaultTimeline
 
 @main
 struct AgentVaultVisionApp: App {
     @StateObject private var state = VisionAppState()
     @State private var immersionStyle: ImmersionStyle = .progressive
 
-    var body: some Scene {
+    init() {
+        ArchiveNavigationTarget.registerComponent()
+    }
+
+    var body: some SwiftUI.Scene {
         WindowGroup(id: "main") {
             SpatialShellView(state: state)
                 .onChange(of: state.immersionChoice) { _, choice in

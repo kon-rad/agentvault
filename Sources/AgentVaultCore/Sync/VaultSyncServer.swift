@@ -1,5 +1,8 @@
 #if os(macOS)
 import Foundation
+#if os(macOS)
+import SystemConfiguration
+#endif
 import Network
 import Security
 import GRDB
@@ -359,7 +362,13 @@ public final class VaultSyncServer: @unchecked Sendable {
         guard cleaned == current.shortCode else {
             return .error(401, "Invalid pairing code")
         }
-        return .json(current)
+        var localHostname: String?
+        #if os(macOS)
+        if let name = SCDynamicStoreCopyLocalHostName(nil) as String? { localHostname = name + ".local" }
+        #endif
+        return .json(VaultSyncPairingPayload(host: current.host, tailscaleHost: current.tailscaleHost,
+            port: current.port, token: current.token, shortCode: current.shortCode,
+            createdAt: current.createdAt, localHostname: localHostname))
     }
 
     private func handleHealth() -> HTTPResponse {

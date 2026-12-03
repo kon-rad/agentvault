@@ -51,3 +51,24 @@ public struct SpatialScenePosePolicy: Sendable {
             orientation: current.orientation, scale: scale), fallback: current)
     }
 }
+
+/// Double focus uses one system tap recognizer; avoids composing two spatial input graphs.
+public struct SpatialTapSequence: Sendable {
+    private var previous: (target: String, point: SIMD3<Float>, timestamp: Double)?
+    public init() {}
+
+    public mutating func isDoubleTap(target: String, point: SIMD3<Float>, timestamp: Double) -> Bool {
+        guard point.x.isFinite, point.y.isFinite, point.z.isFinite, timestamp.isFinite else {
+            previous = nil
+            return false
+        }
+        if let previous, previous.target == target,
+           timestamp >= previous.timestamp, timestamp - previous.timestamp <= 0.45,
+           simd_distance(previous.point, point) <= 0.06 {
+            self.previous = nil
+            return true
+        }
+        previous = (target, point, timestamp)
+        return false
+    }
+}

@@ -52,4 +52,16 @@ final class SpatialScenePoseTests: XCTestCase {
         XCTAssertEqual(pose.scale, original.scale)
         XCTAssertEqual(pose.orientation.angle, original.orientation.angle, accuracy: 0.0001)
     }
+    func testNativeTapsFocusOnlyTheSameTargetWithinTimeAndDistance() {
+        var taps = SpatialTapSequence()
+        XCTAssertFalse(taps.isDoubleTap(target: "a", point: .zero, timestamp: 1))
+        XCTAssertTrue(taps.isDoubleTap(target: "a", point: [0.01, 0, 0], timestamp: 1.2))
+        XCTAssertFalse(taps.isDoubleTap(target: "a", point: .zero, timestamp: 1.3))
+        XCTAssertFalse(taps.isDoubleTap(target: "b", point: .zero, timestamp: 1.4))
+        XCTAssertFalse(taps.isDoubleTap(target: "b", point: [0.5, 0, 0], timestamp: 1.5))
+        XCTAssertFalse(taps.isDoubleTap(target: "b", point: [0.5, 0, 0], timestamp: 2.1))
+        XCTAssertFalse(taps.isDoubleTap(target: "b", point: [.nan, 0, 0], timestamp: 2.2))
+        XCTAssertFalse(taps.isDoubleTap(target: "b", point: .zero, timestamp: 2.3))
+    }
+
 }

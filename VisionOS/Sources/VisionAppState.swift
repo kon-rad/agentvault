@@ -193,7 +193,7 @@ public final class VisionAppState: ObservableObject {
         do {
             let payload = try await VaultRemoteClient.pair(host: host, port: port, code: code)
             let ep = VaultRemoteEndpoint(
-                host: host.trimmingCharacters(in: .whitespacesAndNewlines),
+                host: payload.preferredConnectionHost(fallback: host.trimmingCharacters(in: .whitespacesAndNewlines)),
                 tailscaleHost: tailscaleHost,
                 port: payload.port,
                 token: payload.token
@@ -252,6 +252,9 @@ public final class VisionAppState: ObservableObject {
 
             if fullReset || lastDeltaTs == 0 {
                 syncStatusText = "Downloading 30-day thin replica..."
+                #if DEBUG
+                print("AgentVault sync: downloading initial replica")
+                #endif
                 let replicaURL = Self.replicaDatabaseURL()
                 let incomingURL = replicaURL.deletingLastPathComponent()
                     .appendingPathComponent("replica-incoming-\(UUID().uuidString).sqlite")
@@ -279,6 +282,9 @@ public final class VisionAppState: ObservableObject {
                 let mb = Double(bytes) / 1_048_576.0
                 self.syncStatusText = String(format: "Synced %.1f MB from %@", mb, health.hostName)
             } else {
+                #if DEBUG
+                print("AgentVault sync: resuming cached replica")
+                #endif
                 var more = true
                 var sessionsMerged = 0
                 var eventsMerged = 0
@@ -302,6 +308,9 @@ public final class VisionAppState: ObservableObject {
             guard endpoint == pairedEndpoint else { return }
             try VaultReplicaCheckpoint(sinceTs: lastDeltaTs, graphRevision: lastGraphRevision, eventID: lastEventID)
                 .save(in: db, endpoint: pairedEndpoint)
+            #if DEBUG
+            print("AgentVault sync completed")
+            #endif
             self.lastSyncDate = Date()
             self.syncRevision += 1
             reloadLocalState()

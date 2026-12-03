@@ -152,13 +152,8 @@ struct VisionTimelinePreview: View {
             interaction.install(in: content)
             updateGeometry()
         }
-        .gesture(
-            SpatialTapGesture(count: 2).targetedToAnyEntity()
-                .onEnded { select($0, focus: true) }
-                .exclusively(before: SpatialTapGesture().targetedToAnyEntity()
-                    .onEnded { select($0, focus: false) })
-        )
-        .modifier(TargetedArchiveGestureFallback(controller: interaction))
+        .gesture(SpatialTapGesture().targetedToEntity(where: .has(ArchiveNavigationTarget.self)).onEnded { select($0) })
+        .modifier(TargetedArchiveGestures(controller: interaction))
         .overlay(alignment: .bottom) {
             Text(interaction.isManipulating ? "Moving archive" : "Pinch & drag: move · Two hands: zoom & rotate · Double pinch: focus")
                 .font(.caption2).padding(6).background(.regularMaterial, in: Capsule())
@@ -181,13 +176,14 @@ struct VisionTimelinePreview: View {
         }
     }
 
-    private func select(_ value: EntityTargetValue<SpatialTapGesture.Value>, focus: Bool) {
+    private func select(_ value: EntityTargetValue<SpatialTapGesture.Value>) {
         guard let component = value.entity.components[TimelineSessionComponent.self] else { return }
         let point = value.convert(value.location3D, from: .local, to: scene.rootEntity)
         let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
         let timestamp = state.timeline.playback.windowStart + Int64(fraction * state.timeline.playback.duration)
         state.selectTimelineSession(key: component.sessionKey, near: timestamp)
-        if focus { interaction.focus(on: value.convert(value.location3D, from: .local, to: interaction.root)) }
+        let location = value.convert(value.location3D, from: .local, to: interaction.root)
+        if interaction.shouldFocus(target: component.sessionId, point: location) { interaction.focus(on: location) }
     }
 
     private func updateGeometry() {
