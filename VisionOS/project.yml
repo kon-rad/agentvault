@@ -1,0 +1,65 @@
+name: AgentVaultVisionOS
+options:
+  bundleIdPrefix: com.konradgnat
+  deploymentTarget:
+    visionOS: "2.0"
+  xcodeVersion: "27.2"
+  createIntermediateGroups: true
+
+packages:
+  AgentVault:
+    path: ..
+  ArgoSpeech:
+    path: ../../../../Areas/argo/argo-apps/argo/luminalog-oss/ArgoSpeech
+
+targets:
+  AgentVaultVisionOS:
+    type: application
+    platform: visionOS
+    deploymentTarget: "2.0"
+    sources:
+      - path: Sources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSMicrophoneUsageDescription: AgentVault records your voice for navigation, filtering, and search commands.
+        NSSpeechRecognitionUsageDescription: AgentVault transcribes your voice commands using Apple Speech.
+        NSHandsTrackingUsageDescription: AgentVault uses hand gestures to move, rotate, scale, and select your spatial archive.
+        NSLocalNetworkUsageDescription: AgentVault discovers your Mac and syncs your session archive over your local network.
+        NSBonjourServices:
+          - _agentvault._tcp
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UIApplicationPreferredDefaultSceneSessionRole: UIWindowSceneSessionRoleApplication
+    entitlements:
+      path: AgentVaultVisionOS.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.konradgnat.agentvault.visionos
+        PRODUCT_NAME: AgentVault
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Automatic
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "7"
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_STRICT_CONCURRENCY: complete
+    dependencies:
+      - package: AgentVault
+        product: AgentVaultCore
+      - package: AgentVault
+        product: AgentVaultTimeline
+      - package: ArgoSpeech
+        product: ArgoSpeech
+
+schemes:
+  AgentVaultVisionOS:
+    build:
+      targets:
+        AgentVaultVisionOS: all
+    run:
+      config: Debug
