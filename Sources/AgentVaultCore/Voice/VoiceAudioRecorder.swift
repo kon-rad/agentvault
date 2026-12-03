@@ -139,6 +139,12 @@ public final class VoiceAudioRecorder: @unchecked Sendable {
         lock.unlock()
     }
 
+    public func recognizeSpeech() {
+        lock.lock()
+        activity.recognizeSpeech()
+        lock.unlock()
+    }
+
     public func stop() throws -> RecordedAudioCapture {
         lock.lock()
         let activeEngine = engine
@@ -221,14 +227,15 @@ public final class VoiceAudioRecorder: @unchecked Sendable {
 
         var shouldEmitLevel = false
         var shouldAutoStop = false
-        var speechChunk: [Float] = []
+        var recognitionChunk: [Float] = []
         let nowCFA = CFAbsoluteTimeGetCurrent()
 
         lock.lock()
         if isRecording {
-            speechChunk = activity.append(chunk, rms: rms)
-            samples.append(contentsOf: speechChunk)
-            shouldAutoStop = activity.takeSilenceStop()
+            let frame = activity.process(chunk, rms: rms)
+            recognitionChunk = frame.recognitionSamples
+            samples.append(contentsOf: frame.capturedSamples)
+            shouldAutoStop = frame.reachedPause
             if nowCFA - lastLevelEmitTime >= (1.0 / 30.0) {
                 lastLevelEmitTime = nowCFA
                 shouldEmitLevel = true
@@ -236,7 +243,9 @@ public final class VoiceAudioRecorder: @unchecked Sendable {
         }
         lock.unlock()
 
-        if !speechChunk.isEmpty { onPCMChunk?(speechChunk, 16_000) }
+        // Recognition must hear quiet speech and silence before the amplitude gate fires.
+        // Only WAV retention is gated; streaming recognition consumes every input chunk.
+        if !recognitionChunk.isEmpty { onPCMChunk?(recognitionChunk, 16_000) }
         if shouldEmitLevel {
             onLevel(normalizedLevel)
         }

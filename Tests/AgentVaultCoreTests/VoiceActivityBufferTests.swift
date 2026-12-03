@@ -2,6 +2,19 @@ import XCTest
 @testable import AgentVaultCore
 
 final class VoiceActivityBufferTests: XCTestCase {
+    func testQuietSpeechReachesRecognitionBeforeAcousticGateAndIncludesPauses() {
+        var buffer = VoiceActivityBuffer()
+        let quietSpeech = [Float](repeating: 0.005, count: 1600)
+        let frame = buffer.process(quietSpeech, rms: 0.005)
+        XCTAssertEqual(frame.recognitionSamples, quietSpeech)
+        XCTAssertTrue(frame.capturedSamples.isEmpty)
+        XCTAssertFalse(buffer.hasDetectedSpeech)
+        buffer.recognizeSpeech()
+        XCTAssertTrue(buffer.hasDetectedSpeech)
+        let silence = [Float](repeating: 0, count: 1600)
+        XCTAssertEqual(buffer.process(silence, rms: 0).recognitionSamples, silence)
+    }
+
     func testLongPassiveSilenceIsBoundedAndNeverEmitsAudioOrCommand() {
         var buffer = VoiceActivityBuffer()
         let quiet = [Float](repeating: 0, count: 1600)

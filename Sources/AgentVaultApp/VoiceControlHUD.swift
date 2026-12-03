@@ -140,16 +140,16 @@ struct VoiceFeedbackOverlay: View {
         Group {
             switch controller.displayPhase {
             case .idle:
-                EmptyView()
+                if controller.isStartingRecording { transcriptPanel(level: 0, status: controller.recognitionStatus) }
 
-            case .recording(let level, let partial):
-                recordingPill(level: level, partial: partial)
+            case .recording(let level, _):
+                transcriptPanel(level: level, status: controller.recognitionStatus)
 
             case .transcribing:
-                transcribingPill
+                transcriptPanel(level: 0, status: "Pause detected · finalizing transcript…")
 
-            case .thinking(let transcript):
-                thinkingPill(transcript: transcript)
+            case .thinking:
+                transcriptPanel(level: 0, status: "Sending transcript to command model…")
 
             case .applied(let summary, let opsCount, _, let rawJson):
                 appliedToast(summary: summary, opsCount: opsCount, rawJson: rawJson)
@@ -164,84 +164,52 @@ struct VoiceFeedbackOverlay: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: controller.displayPhase)
     }
 
-    private func recordingPill(level: Float, partial: String) -> some View {
-        HStack(spacing: 12) {
-            VoiceWaveformBars(level: level, color: .red)
-                .frame(width: 28, height: 18)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(partial.isEmpty ? "Listening... speak a command" : "\"\(partial)\"")
-                    .font(.callout.weight(.medium))
-                    .lineLimit(2)
-                    .frame(maxWidth: 380, alignment: .leading)
-                Text(controller.isVoiceEnabled
-                     ? "Pause to send · Stays on for your next command · Esc to turn off"
-                     : "Release ⌥Space or pause to finish · Esc to cancel")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+    private func transcriptPanel(level: Float, status: String) -> some View {
+        HStack(spacing: 10) {
+            if controller.phase.isRecording {
+                VoiceListeningOrb()
+                    .help(status)
+            } else if controller.phase.isProcessing {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel("Processing voice input")
+            } else {
+                Image(systemName: "mic").foregroundStyle(.secondary)
+                    .help(status)
             }
 
-            Button(controller.isVoiceEnabled ? "Turn Off" : "Send") {
-                if controller.isVoiceEnabled { controller.cancelRecording() }
-                else { controller.stopAndProcess() }
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
-            .controlSize(.small)
+            Text(controller.liveTranscript.isEmpty
+                 ? (controller.isStartingRecording ? "Starting voice…" : "Listening…")
+                 : controller.liveTranscript)
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(controller.liveTranscript.isEmpty ? status : controller.liveTranscript)
+                .accessibilityIdentifier("voice-live-transcript")
+                .accessibilityHint(status)
 
-            Button {
-                controller.cancelRecording()
-            } label: {
+            if controller.phase.isRecording && !controller.liveTranscript.isEmpty {
+                Button { controller.stopAndProcess() } label: {
+                    Image(systemName: "arrow.up")
+                }
+                .help("Send now")
+                .accessibilityLabel("Send voice input now")
+                .controlSize(.small)
+            }
+            Button { controller.cancelRecording() } label: {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
             }
-            .buttonStyle(.bordered)
+            .help("Turn voice off")
+            .accessibilityLabel("Turn voice off")
             .controlSize(.small)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 560)
+        .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(Color.red.opacity(0.45), lineWidth: 1))
         .shadow(color: Color.black.opacity(0.18), radius: 12, y: 4)
-    }
-
-    private var transcribingPill: some View {
-        HStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
-                .tint(.cyan)
-            Image(systemName: "waveform")
-                .foregroundStyle(.cyan)
-            Text("Transcribing speech...")
-                .font(.callout.weight(.medium))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.cyan.opacity(0.45), lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.16), radius: 10, y: 4)
-    }
-
-    private func thinkingPill(transcript: String) -> some View {
-        HStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
-                .tint(.indigo)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Thinking...")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.indigo)
-                Text("\"\(transcript)\"")
-                    .font(.callout)
-                    .lineLimit(2)
-                    .frame(maxWidth: 420, alignment: .leading)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.indigo.opacity(0.45), lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.16), radius: 10, y: 4)
     }
 
     private func appliedToast(summary: String, opsCount: Int, rawJson: String?) -> some View {
@@ -343,10 +311,19 @@ struct VoiceFeedbackOverlay: View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
-            Text(error)
-                .font(.caption.weight(.medium))
-                .lineLimit(3)
-                .frame(maxWidth: 380, alignment: .leading)
+            VStack(alignment: .leading, spacing: 6) {
+                if !controller.lastSubmittedTranscript.isEmpty {
+                    Text("Heard: \(controller.lastSubmittedTranscript)")
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .lineLimit(3)
+                }
+                Text(error)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+            }
+            .frame(maxWidth: 380, alignment: .leading)
 
             Button("Settings") {
                 controller.dismissBanner()
@@ -482,5 +459,20 @@ private struct VoiceHistoryPopover: View {
         case "undone": return .secondary
         default: return .red
         }
+    }
+}
+
+private struct VoiceListeningOrb: View {
+    @State private var bright = false
+
+    var body: some View {
+        Circle()
+            .fill(.red)
+            .frame(width: 9, height: 9)
+            .opacity(bright ? 1 : 0.25)
+            .shadow(color: .red.opacity(bright ? 0.6 : 0.1), radius: 4)
+            .animation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true), value: bright)
+            .onAppear { bright = true }
+            .accessibilityLabel("Listening")
     }
 }

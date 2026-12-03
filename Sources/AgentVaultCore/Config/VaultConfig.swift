@@ -105,6 +105,7 @@ public enum VoiceSTTEngineKind: String, CaseIterable, Identifiable, Codable, Sen
 }
 
 public struct VoiceConfig: Equatable, Sendable {
+    public static let defaultSilenceTimeoutSeconds: Double = 3.0
     public var sttEngine: VoiceSTTEngineKind
     public var sttLocale: String
     /// Optional path to a user-selected local GGUF/STT model file on disk.
@@ -131,7 +132,7 @@ public struct VoiceConfig: Equatable, Sendable {
         sttRemoteModel: String = "whisper-1",
         sttRemoteApiKey: String? = nil,
         autoStopOnSilence: Bool = true,
-        silenceTimeoutSeconds: Double = 1.4,
+        silenceTimeoutSeconds: Double = VoiceConfig.defaultSilenceTimeoutSeconds,
         llmMode: EmbeddingDeploymentMode = .local,
         llmProvider: VoiceLLMProviderKind = .ollama,
         llmEndpoint: URL = URL(string: "http://127.0.0.1:11434/api/chat")!,
