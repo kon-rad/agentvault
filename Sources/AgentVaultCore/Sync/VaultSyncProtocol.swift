@@ -263,22 +263,30 @@ public struct VaultSyncSearchRequest: Codable, Sendable {
 
 /// Pure-Apple `Compression` framework helper (LZFSE) shared between macOS server and visionOS client.
 public enum VaultSyncCompression {
-    public enum CompressionError: LocalizedError {
+    public static let maxUncompressedBytes: UInt64 = 1_024 * 1_024 * 1_024
+    public enum CompressionError: LocalizedError, Equatable {
         case compressionFailed
         case decompressionFailed
         case invalidHeader
+        case payloadTooLarge(UInt64)
 
         public var errorDescription: String? {
             switch self {
             case .compressionFailed: return "LZFSE compression failed"
             case .decompressionFailed: return "LZFSE decompression failed"
             case .invalidHeader: return "Invalid compressed payload header"
+            case .payloadTooLarge(let size):
+                let mib = Double(size) / 1_048_576
+                return String(format: "Replica is %.1f MiB. The supported uncompressed download limit is 1 GiB.", mib)
             }
         }
     }
 
     /// Format: 8-byte little-endian uncompressed size followed by raw LZFSE stream.
     public static func compress(_ data: Data) throws -> Data {
+        guard UInt64(data.count) <= maxUncompressedBytes else {
+            throw CompressionError.payloadTooLarge(UInt64(data.count))
+        }
         var header = Data(capacity: 8)
         var rawCount = UInt64(data.count).littleEndian
         withUnsafeBytes(of: &rawCount) { header.append(contentsOf: $0) }
@@ -308,12 +316,14 @@ public enum VaultSyncCompression {
 
     public static func decompress(_ payload: Data) throws -> Data {
         guard payload.count >= 8 else { throw CompressionError.invalidHeader }
-        let expectedSize = payload.withUnsafeBytes { bytes in
-            Int(UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 0, as: UInt64.self)))
+        let size = payload.withUnsafeBytes { bytes in
+            UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 0, as: UInt64.self))
         }
-        if expectedSize == 0 { return Data() }
-        guard expectedSize > 0, expectedSize <= 512 * 1024 * 1024 else {
-            throw CompressionError.invalidHeader
+        guard size <= maxUncompressedBytes else { throw CompressionError.payloadTooLarge(size) }
+        let expectedSize = Int(size)
+        if expectedSize == 0 {
+            guard payload.count == 8 else { throw CompressionError.invalidHeader }
+            return Data()
         }
 
         let compressed = payload.subdata(in: 8..<payload.count)
