@@ -101,7 +101,10 @@ struct ImmersiveVaultView: View {
     }
 
     private func loadSpatialScenes() {
-        updateTimelineGeometry()
+        if state.activeSpatialScene == .timeline {
+            updateTimelineGeometry()
+            return
+        }
         let store = EmbeddingSpaceStore(db: state.db)
         Task {
             let overview = try? await Task.detached { try store.overview() }.value
@@ -113,7 +116,10 @@ struct ImmersiveVaultView: View {
     }
 
     private func updateTimelineGeometry() {
-        guard !interaction.isManipulating else { pendingGeometryUpdate = true; return }
+        guard state.activeSpatialScene == .timeline, !interaction.isManipulating else {
+            pendingGeometryUpdate = true
+            return
+        }
         pendingGeometryUpdate = false
         timelineScene.update(snapshot: state.timeline.visibleSnapshot,
             selectedSessionKey: state.selectedSpatialSession?.key,

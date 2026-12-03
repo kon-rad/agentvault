@@ -86,21 +86,17 @@ public final class TimelineRealityScene {
             ribbonPositions[session.key] = SIMD3<Float>(midX, y1 * 0.5, zPos)
 
             // Append ribbon quad (front + back) into harness batch
-            var verts = verticesByHarness[session.harness] ?? []
-            var idxs = indicesByHarness[session.harness] ?? []
-            let base = UInt32(verts.count)
-            verts.append(contentsOf: [
+            let base = UInt32(verticesByHarness[session.harness]?.count ?? 0)
+            verticesByHarness[session.harness, default: []].append(contentsOf: [
                 Vertex(position: [x0, y0, zPos], normal: [0, 0, 1], uv: [0, 0]),
                 Vertex(position: [x1, y0, zPos], normal: [0, 0, 1], uv: [1, 0]),
                 Vertex(position: [x1, y1, zPos], normal: [0, 0, 1], uv: [1, 1]),
                 Vertex(position: [x0, y1, zPos], normal: [0, 0, 1], uv: [0, 1])
             ])
-            idxs.append(contentsOf: [
+            indicesByHarness[session.harness, default: []].append(contentsOf: [
                 base, base + 1, base + 2, base, base + 2, base + 3,
                 base, base + 2, base + 1, base, base + 3, base + 2
             ])
-            verticesByHarness[session.harness] = verts
-            indicesByHarness[session.harness] = idxs
 
             // Render every enabled event, using original text lengths from the replica.
             for ev in session.events where enabledCategories.contains(ev.category) {
@@ -110,18 +106,14 @@ public final class TimelineRealityScene {
                 let bh = min(max(Float(log10(Double(max(ev.textLength, 10)))) * 0.055, 0.04), Self.ribbonHeightMeters * 0.92)
                 let ez = zPos + 0.002
 
-                var eVerts = eventVertsByCat[ev.category] ?? []
-                var eIdxs = eventIdxByCat[ev.category] ?? []
-                let eBase = UInt32(eVerts.count)
-                eVerts.append(contentsOf: [
+                let eBase = UInt32(eventVertsByCat[ev.category]?.count ?? 0)
+                eventVertsByCat[ev.category, default: []].append(contentsOf: [
                     Vertex(position: [ex - bw, 0.005, ez], normal: [0, 0, 1], uv: [0, 0]),
                     Vertex(position: [ex + bw, 0.005, ez], normal: [0, 0, 1], uv: [1, 0]),
                     Vertex(position: [ex + bw, 0.005 + bh, ez], normal: [0, 0, 1], uv: [1, 1]),
                     Vertex(position: [ex - bw, 0.005 + bh, ez], normal: [0, 0, 1], uv: [0, 1])
                 ])
-                eIdxs.append(contentsOf: [eBase, eBase + 1, eBase + 2, eBase, eBase + 2, eBase + 3])
-                eventVertsByCat[ev.category] = eVerts
-                eventIdxByCat[ev.category] = eIdxs
+                eventIdxByCat[ev.category, default: []].append(contentsOf: [eBase, eBase + 1, eBase + 2, eBase, eBase + 2, eBase + 3])
             }
 
             // Native visionOS gaze hover + SpatialTapGesture proxy collider per ribbon
