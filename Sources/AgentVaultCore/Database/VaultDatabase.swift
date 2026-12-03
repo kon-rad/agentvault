@@ -398,6 +398,19 @@ public final class VaultDatabase: Sendable {
             """)
         }
 
+        migrator.registerMigration("v9_replica_checkpoint") { db in
+            try db.execute(sql: """
+                ALTER TABLE events ADD COLUMN timeline_text_length INTEGER;
+                CREATE TABLE replica_checkpoint (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    source_id TEXT NOT NULL,
+                    since_ts INTEGER NOT NULL,
+                    graph_revision INTEGER NOT NULL,
+                    event_id INTEGER
+                );
+                """)
+        }
+
         return migrator
     }
 }

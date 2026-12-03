@@ -323,9 +323,38 @@ struct VaultSyncTests {
         #expect(fullEvents.events.count == 1)
         #expect((fullEvents.events[0].text?.count ?? 0) > 400)
 
+        // Requested history uses the live endpoint and retains full cached text.
+        try await client.pullTimelineWindow(start: now - 1000, end: now + 100, into: replicaDB)
+        let cachedLength = try await replicaDB.dbPool.read {
+            try Int.fetchOne($0, sql: "SELECT LENGTH(text) FROM events WHERE key = 'ev-1'")
+        }
+        #expect(cachedLength == fullEvents.events[0].text?.count)
+
         // 6. Remote exact FTS5 search
         let searchResp = try await client.search(request: VaultSyncSearchRequest(query: "LowLevelMesh", mode: .exact))
         #expect(searchResp.hits.count == 1)
         #expect(searchResp.hits[0].sessionKey == "codex:m1max:sess-alpha")
+        // Resuming after a long offline interval must not skip capped or backdated events.
+        try await serverDB.dbPool.write { db in
+            try SessionRecord(key: "history", harness: "codex", machine: "fixture", nativeId: "history",
+                startedAt: now - 60 * 86400, endedAt: now - 60 * 86400).insert(db)
+            let statement = try db.makeStatement(sql: "INSERT INTO events(id, key, session_key, seq, ts, kind, text) VALUES (?, ?, 'history', ?, ?, 'assistant', 'older imported text')")
+            for id in 3...10007 {
+                try statement.execute(arguments: [id, "history-\(id)", id - 2, now - 60 * 86400])
+            }
+        }
+        let firstPage = try await client.pullDelta(sinceTs: now, graphRevision: health.embeddingGraphRevision,
+            into: replicaDB, afterEventID: 2)
+        #expect(firstPage.eventsMerged == 10000)
+        #expect(firstPage.hasMoreEvents)
+        let finalPage = try await client.pullDelta(sinceTs: now, graphRevision: health.embeddingGraphRevision,
+            into: replicaDB, afterEventID: firstPage.eventCursor)
+        #expect(finalPage.eventsMerged == 5)
+        #expect(!finalPage.hasMoreEvents)
+        #expect(finalPage.eventCursor == 10007)
+        let all = try await client.fetchAllSessionEvents(sessionKey: "history")
+        #expect(all.count == 10005)
+        #expect(all.last?.seq == 10005)
+
     }
 }

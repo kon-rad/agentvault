@@ -1,0 +1,85 @@
+import XCTest
+import GRDB
+@testable import AgentVaultCore
+@testable import AgentVaultTimeline
+
+@MainActor
+final class SpatialTimelineTests: XCTestCase {
+    func testTimelineCommandsAndUndoKeepDesktopPlaybackSemantics() {
+        let model = SpatialTimelineModel(now: 10_000)
+        XCTAssertTrue(model.apply(.setPreset(.min15)))
+        XCTAssertEqual(model.playback.windowStart, 9100)
+        XCTAssertFalse(model.apply(.playback(action: "play", speed: .x300)))
+        XCTAssertTrue(model.playback.isPlaying)
+        XCTAssertFalse(model.apply(.playback(action: "toggle", speed: nil)))
+        XCTAssertFalse(model.playback.isPlaying)
+        model.playback.seek(to: 9500)
+        let before = model.capture()
+        XCTAssertTrue(model.apply(.setCustomRange(startTs: 1, endTs: 100)))
+        XCTAssertTrue(model.isCustomWindow)
+        _ = model.apply(.setHarnesses(["codex"]))
+        _ = model.apply(.setCategories([.error]))
+        _ = model.apply(.setSubagents(false))
+        model.restore(before)
+        XCTAssertFalse(model.isCustomWindow)
+        XCTAssertEqual(model.playback.preset, .min15)
+        XCTAssertEqual(model.playback.playhead, 9500)
+        XCTAssertEqual(model.playback.speed, .x300)
+        XCTAssertTrue(model.includeSubagents)
+        XCTAssertEqual(model.enabledCategories, Set(TimelineEventCategory.allCases))
+        XCTAssertFalse(model.apply(.playback(action: "reset", speed: nil)))
+        XCTAssertEqual(model.playback.playhead, 9100)
+        XCTAssertFalse(model.playback.isPlaying)
+    }
+
+    func testSourceAndThinReplicaUseIdenticalWindowSegmentationAndEventLengths() async throws {
+        let source = try VaultDatabase.inMemory()
+        let now = Int64(Date().timeIntervalSince1970)
+        try await source.dbPool.write { db in
+            try SessionRecord(key: "parent", harness: "codex", machine: "fixture", nativeId: "p",
+                startedAt: now - 10_000, endedAt: now - 100).insert(db)
+            try SessionRecord(key: "child", harness: "claude-code", machine: "fixture", nativeId: "c",
+                parentKey: "parent", startedAt: now - 900, endedAt: now - 200).insert(db)
+            for (index, key) in ["parent", "child"].enumerated() {
+                try EventRecord(key: "u\(index)", sessionKey: key, seq: 1, ts: now - 800 + Int64(index),
+                    kind: "user", text: String(repeating: "A", count: 1200)).insert(db)
+                try EventRecord(key: "a\(index)", sessionKey: key, seq: 2, ts: now - 200 + Int64(index),
+                    kind: "assistant", text: "Done").insert(db)
+            }
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("parity-\(UUID()).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try VaultThinSnapshotBuilder().buildThinSnapshot(from: source, to: url)
+        let replica = try VaultDatabase(path: url.path)
+        let desktop = TimelineStore(db: source)
+        let spatial = SpatialTimelineModel(now: now)
+        await spatial.reload(db: replica, harness: "all")
+        XCTAssertNil(spatial.loadError)
+        XCTAssertEqual(spatial.playback.preset, .hour6)
+        XCTAssertEqual(spatial.playback.windowEnd, now - 199)
+        let expected = try desktop.fetchSnapshot(start: spatial.playback.windowStart, end: spatial.playback.windowEnd)
+        XCTAssertEqual(spatial.snapshot.sessions.map(\.id), expected.sessions.map(\.id))
+        XCTAssertEqual(spatial.snapshot.sessions.map(\.events), expected.sessions.map(\.events))
+        XCTAssertEqual(spatial.snapshot.tethers, expected.tethers)
+        XCTAssertEqual(spatial.snapshot.totalEvents, 4)
+        XCTAssertEqual(spatial.sparkline, try desktop.fetchDensitySparkline(start: spatial.playback.windowStart, end: spatial.playback.windowEnd))
+
+        spatial.setCustomWindow(start: now - 1000, end: now)
+        spatial.playback.normalizedPlayhead = 0.5
+        spatial.playback.speed = .x300
+        await spatial.reload(db: replica, harness: "all")
+        // A sync refresh preserves the chosen range, playhead and speed.
+        XCTAssertEqual(spatial.playback.windowStart, now - 1000)
+        XCTAssertEqual(spatial.playback.windowEnd, now)
+        XCTAssertEqual(spatial.playback.normalizedPlayhead, 0.5)
+        XCTAssertEqual(spatial.playback.speed, .x300)
+        spatial.enabledHarnesses = ["codex"]
+        spatial.enabledCategories = [.user]
+        XCTAssertEqual(spatial.visibleSnapshot.sessions.count, 1)
+        XCTAssertEqual(spatial.visibleSnapshot.totalEvents, 1)
+        spatial.includeSubagents = false
+        await spatial.reload(db: replica, harness: "all")
+        XCTAssertEqual(spatial.snapshot.sessions.map(\.key), ["parent"])
+        XCTAssertTrue(spatial.snapshot.tethers.isEmpty)
+    }
+}

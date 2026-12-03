@@ -52,6 +52,10 @@ public final class VisionAppState: ObservableObject {
     @Published public var selectedSessionKey: String?
     @Published public var selectedSessionEvents: [EventRecord] = []
     @Published public var isLoadingTranscript = false
+    @Published public var transcriptError: String?
+    @Published public var selectedTranscriptSeq: Int?
+    @Published public var selectedTimelineEvent: TimelineEvent?
+    @Published public var selectedTimelinePreview: String?
     @Published public var harnessFilter: String = "all"
     @Published public var availableHarnesses: [String] = []
     @Published public var syncRevision: Int = 0
@@ -94,13 +98,18 @@ public final class VisionAppState: ObservableObject {
     public private(set) var analyticsEngine: AnalyticsEngine
     public private(set) var sessionDetailStore: SessionDetailStore
     public let timelineBus = TimelineCommandBus()
+    public let timeline = SpatialTimelineModel()
     public lazy var voiceController: VisionVoiceController = VisionVoiceController(appState: self)
 
     private var remoteClient: VaultRemoteClient?
     private var bonjourBrowser: VaultBonjourBrowser?
     private var lastDeltaTs: Int64 = 0
     private var lastGraphRevision: Int64 = -1
+    private var lastEventID: Int64?
     private var pollTask: Task<Void, Never>?
+    private var timelineTask: Task<Void, Never>?
+    @Published public var timelineRemoteError: String?
+
 
     public static func replicaDatabaseURL() -> URL {
         VaultDatabase.defaultDirectoryURL().appendingPathComponent("replica.sqlite")
@@ -126,6 +135,11 @@ public final class VisionAppState: ObservableObject {
             self.endpoint = saved
             self.remoteClient = VaultRemoteClient(endpoint: saved)
             self.syncStatusText = "Paired with \(saved.host)"
+            if let checkpoint = try? VaultReplicaCheckpoint.load(from: database, endpoint: saved) {
+                self.lastDeltaTs = checkpoint.sinceTs
+                self.lastGraphRevision = checkpoint.graphRevision
+                self.lastEventID = checkpoint.eventID
+            }
         } else {
             self.selectedTab = .settings
         }
@@ -160,7 +174,7 @@ public final class VisionAppState: ObservableObject {
         pollTask = Task { [weak self] in
             guard let self else { return }
             if self.remoteClient != nil {
-                await self.syncWithMac(fullReset: self.sessions.isEmpty)
+                await self.syncWithMac()
             }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
@@ -189,7 +203,8 @@ public final class VisionAppState: ObservableObject {
             Self.useCompanionForLocalVoiceEndpoint(config: &vaultConfig, host: ep.host)
             self.serverHostName = payload.host
             self.isOnline = true
-            self.syncStatusText = "Paired — downloading thin replica..."
+            self.syncStatusText = "Paired - downloading thin replica..."
+            self.isSyncing = false
             await syncWithMac(fullReset: true)
         } catch {
             self.lastSyncError = error.localizedDescription
@@ -200,6 +215,11 @@ public final class VisionAppState: ObservableObject {
 
     public func unpair() {
         VaultRemoteEndpointStore.clear()
+        try? VaultReplicaCheckpoint.clear(in: db)
+        lastDeltaTs = 0
+        lastGraphRevision = -1
+        lastEventID = nil
+        timelineTask?.cancel()
         endpoint = nil
         remoteClient = nil
         isOnline = false
@@ -217,53 +237,117 @@ public final class VisionAppState: ObservableObject {
     }
 
     public func syncWithMac(fullReset: Bool = false) async {
-        guard let client = remoteClient else { return }
+        guard !isSyncing, let client = remoteClient, let pairedEndpoint = endpoint else { return }
         isSyncing = true
         lastSyncError = nil
         defer { isSyncing = false }
 
         do {
+            let syncStartedTs = Int64(Date().timeIntervalSince1970) - 300
             let health = try await client.health()
+            guard endpoint == pairedEndpoint else { return }
             self.isOnline = true
             self.serverHostName = health.hostName
 
-            if fullReset || sessions.isEmpty || lastDeltaTs == 0 {
+            if fullReset || lastDeltaTs == 0 {
                 syncStatusText = "Downloading 30-day thin replica..."
                 let replicaURL = Self.replicaDatabaseURL()
+                let incomingURL = replicaURL.deletingLastPathComponent()
+                    .appendingPathComponent("replica-incoming-\(UUID().uuidString).sqlite")
+                defer {
+                    for suffix in ["", "-wal", "-shm"] {
+                        try? FileManager.default.removeItem(atPath: incomingURL.path + suffix)
+                    }
+                }
                 let bytes = try await client.downloadThinSnapshot(
                     windowDays: VaultSyncConstants.defaultWindowDays,
-                    into: replicaURL
+                    into: incomingURL
                 )
-                let freshDB = try VaultDatabase(path: replicaURL.path)
+                guard endpoint == pairedEndpoint else { return }
+                timelineTask?.cancel()
+                let freshDB = try VaultReplicaInstaller.install(downloadedURL: incomingURL,
+                    at: replicaURL, replacing: db, endpoint: pairedEndpoint,
+                    checkpoint: .init(sinceTs: syncStartedTs, graphRevision: health.embeddingGraphRevision))
                 self.db = freshDB
                 self.analyticsEngine = AnalyticsEngine(db: freshDB, prices: prices, config: vaultConfig)
                 self.sessionDetailStore = SessionDetailStore(db: freshDB, prices: prices)
-                self.lastDeltaTs = Int64(Date().timeIntervalSince1970) - 60
-                self.lastGraphRevision = health.embeddingGraphRevision
+                let checkpoint = try VaultReplicaCheckpoint.load(from: freshDB, endpoint: pairedEndpoint)
+                self.lastDeltaTs = checkpoint?.sinceTs ?? syncStartedTs
+                self.lastGraphRevision = checkpoint?.graphRevision ?? health.embeddingGraphRevision
+                self.lastEventID = checkpoint?.eventID
                 let mb = Double(bytes) / 1_048_576.0
                 self.syncStatusText = String(format: "Synced %.1f MB from %@", mb, health.hostName)
             } else {
-                let delta = try await client.pullDelta(
-                    sinceTs: lastDeltaTs,
-                    graphRevision: lastGraphRevision,
-                    into: db
-                )
-                self.lastDeltaTs = delta.serverTs
-                self.lastGraphRevision = delta.embeddingGraphRevision
-                if delta.sessionsMerged > 0 || delta.eventsMerged > 0 || delta.embeddingGraphUpdated {
-                    self.syncStatusText = "Updated +\(delta.sessionsMerged) sessions, +\(delta.eventsMerged) events"
-                } else {
-                    self.syncStatusText = "Up to date (\(health.hostName))"
+                var more = true
+                var sessionsMerged = 0
+                var eventsMerged = 0
+                var nextTs = lastDeltaTs
+                while more {
+                    let delta = try await client.pullDelta(sinceTs: lastDeltaTs,
+                        graphRevision: lastGraphRevision, into: db, afterEventID: lastEventID)
+                    guard endpoint == pairedEndpoint else { return }
+                    sessionsMerged += delta.sessionsMerged
+                    eventsMerged += delta.eventsMerged
+                    nextTs = delta.serverTs
+                    lastEventID = delta.eventCursor
+                    lastGraphRevision = delta.embeddingGraphRevision
+                    more = delta.hasMoreEvents
                 }
+                lastDeltaTs = nextTs
+                syncStatusText = eventsMerged > 0 || sessionsMerged > 0
+                    ? "Updated +\(sessionsMerged) sessions, +\(eventsMerged) events"
+                    : "Up to date (\(health.hostName))"
             }
+            guard endpoint == pairedEndpoint else { return }
+            try VaultReplicaCheckpoint(sinceTs: lastDeltaTs, graphRevision: lastGraphRevision, eventID: lastEventID)
+                .save(in: db, endpoint: pairedEndpoint)
             self.lastSyncDate = Date()
             self.syncRevision += 1
             reloadLocalState()
         } catch {
+            if let recovered = try? VaultDatabase(path: Self.replicaDatabaseURL().path) {
+                db = recovered
+                analyticsEngine = AnalyticsEngine(db: recovered, prices: prices, config: vaultConfig)
+                sessionDetailStore = SessionDetailStore(db: recovered, prices: prices)
+            }
             self.isOnline = false
             self.lastSyncError = error.localizedDescription
             self.syncStatusText = "Mac Offline (Cached)"
         }
+    }
+
+    public func reloadTimeline(fetchRemote: Bool = true) {
+        timelineTask?.cancel()
+        timelineTask = Task {
+            timelineRemoteError = nil
+            // Initialize the six-hour window from the actual cached data first.
+            await timeline.reload(db: db, harness: harnessFilter)
+            guard fetchRemote, let client = remoteClient else { return }
+            let start = timeline.playback.windowStart
+            let end = timeline.playback.windowEnd
+            let database = db
+            do {
+                try await client.pullTimelineWindow(start: start, end: end, into: database)
+                guard !Task.isCancelled else { return }
+                await timeline.reload(db: database, harness: harnessFilter)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                timelineRemoteError = "Showing cached timeline. Update or reconnect the Mac companion to load this window: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func drainTimelineCommands() {
+        var needsReload = false
+        for command in timelineBus.drain() {
+            if case .camera(let action) = command, action == "reset" || action == "overview" {
+                resetSpatialTransform()
+            }
+            needsReload = timeline.apply(command) || needsReload
+        }
+        if needsReload { reloadTimeline() }
     }
 
     public func reloadLocalState() {
@@ -291,6 +375,7 @@ public final class VisionAppState: ObservableObject {
             selectedSessionKey = sessions.first?.key
         }
         refreshDashboard()
+        Task { await timeline.reload(db: db, harness: harnessFilter) }
     }
 
     public func refreshDashboard() {
@@ -302,7 +387,9 @@ public final class VisionAppState: ObservableObject {
         }
     }
 
-    public func openTranscript(sessionKey: String) {
+    public func openTranscript(sessionKey: String, seq: Int? = nil) {
+        selectedTranscriptSeq = seq
+        selectedSessionEvents = []
         selectedSessionKey = sessionKey
         selectedTab = .transcripts
         Task {
@@ -312,24 +399,28 @@ public final class VisionAppState: ObservableObject {
 
     public func loadFullTranscript(sessionKey: String) async {
         isLoadingTranscript = true
-        defer { isLoadingTranscript = false }
+        transcriptError = nil
+        defer { if selectedSessionKey == sessionKey { isLoadingTranscript = false } }
 
         // First load cached events immediately for zero-latency display
         let cached: [EventRecord] = (try? await db.dbPool.read { sql in
             try EventRecord.fetchAll(sql, sql: """
-                SELECT * FROM events WHERE session_key = ? AND active = 1 ORDER BY seq ASC LIMIT 300
+                SELECT * FROM events WHERE session_key = ? AND active = 1 ORDER BY seq ASC
                 """, arguments: [sessionKey])
         }) ?? []
+        guard selectedSessionKey == sessionKey else { return }
         self.selectedSessionEvents = cached
 
         // Stream full untruncated transcript from m1max if online
         if let client = remoteClient {
             do {
-                let remote = try await client.fetchSessionEvents(sessionKey: sessionKey, offset: 0, limit: 300, cacheInto: db)
-                self.selectedSessionEvents = remote.events
+                let events = try await client.fetchAllSessionEvents(sessionKey: sessionKey, cacheInto: db)
+                guard selectedSessionKey == sessionKey else { return }
+                selectedSessionEvents = events
                 self.isOnline = true
             } catch {
-                self.isOnline = false
+                guard selectedSessionKey == sessionKey else { return }
+                transcriptError = "Showing cached transcript: \(error.localizedDescription)"
             }
         }
     }
@@ -415,7 +506,23 @@ public final class VisionAppState: ObservableObject {
         spatialOffset.z = max(spatialOffset.z - 0.35, -4.0)
     }
 
+    public func selectTimelineSession(key: String, near timestamp: Int64) {
+        selectSpatialSession(key: key)
+        let event = timeline.visibleSnapshot.sessions.filter { $0.key == key }
+            .flatMap(\.events).filter { timeline.enabledCategories.contains($0.category) }
+            .min { abs($0.ts - timestamp) < abs($1.ts - timestamp) }
+        selectedTimelineEvent = event
+        if let event {
+            selectedTimelinePreview = try? db.dbPool.read {
+                try String.fetchOne($0, sql: "SELECT text FROM events WHERE session_key = ? AND seq = ? AND active = 1",
+                    arguments: [key, event.seq])
+            }
+        }
+    }
+
     public func selectSpatialSession(key: String) {
+        selectedTimelineEvent = nil
+        selectedTimelinePreview = nil
         selectedSpatialPassage = nil
         selectedSpatialNeighbors = []
         selectedSpatialSession = sessions.first(where: { $0.key == key }) ?? (try? db.dbPool.read { sql in

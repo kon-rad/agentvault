@@ -82,6 +82,9 @@ public struct VaultSyncDeltaResponse: Codable, Sendable {
     public let limitSnapshots: [LimitSnapshotRecord]
     public let embeddingGraphRevision: Int64
     public let embeddingGraphChanged: Bool
+    public let eventTextLengths: [String: Int]?
+    public let eventCursor: Int64?
+    public let hasMoreEvents: Bool?
 
     public init(
         serverTs: Int64,
@@ -90,7 +93,10 @@ public struct VaultSyncDeltaResponse: Codable, Sendable {
         usage: [UsageRecord],
         limitSnapshots: [LimitSnapshotRecord],
         embeddingGraphRevision: Int64,
-        embeddingGraphChanged: Bool
+        embeddingGraphChanged: Bool,
+        eventTextLengths: [String: Int]? = nil,
+        eventCursor: Int64? = nil,
+        hasMoreEvents: Bool? = nil
     ) {
         self.serverTs = serverTs
         self.sessions = sessions
@@ -99,6 +105,9 @@ public struct VaultSyncDeltaResponse: Codable, Sendable {
         self.limitSnapshots = limitSnapshots
         self.embeddingGraphRevision = embeddingGraphRevision
         self.embeddingGraphChanged = embeddingGraphChanged
+        self.eventTextLengths = eventTextLengths
+        self.eventCursor = eventCursor
+        self.hasMoreEvents = hasMoreEvents
     }
 }
 

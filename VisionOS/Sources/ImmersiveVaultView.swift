@@ -14,10 +14,7 @@ struct ImmersiveVaultView: View {
     @State private var worldRoot = Entity()
     @State private var timelineScene = TimelineRealityScene()
     @State private var embeddingScene = EmbeddingRealityScene()
-    @State private var playback = TimelinePlayback(
-        windowStart: Int64(Date().timeIntervalSince1970) - 6 * 3600,
-        windowEnd: Int64(Date().timeIntervalSince1970)
-    )
+    private var playback: TimelinePlayback { state.timeline.playback }
     @StateObject private var handTracker = VisionOSHandTracker()
 
     // Simulator / non-ARKit gesture fallback state
@@ -114,6 +111,10 @@ struct ImmersiveVaultView: View {
             playback.pause()
             state.isImmersiveOpen = false
         }
+        .onChange(of: state.timeline.revision) { _, _ in updateTimelineGeometry() }
+        .onChange(of: state.timeline.enabledCategories) { _, _ in updateTimelineGeometry() }
+        .onChange(of: state.timeline.enabledHarnesses) { _, _ in updateTimelineGeometry() }
+        .onChange(of: state.selectedSpatialSession?.key) { _, _ in updateTimelineGeometry() }
         .onChange(of: state.syncRevision) { _, _ in
             loadSpatialScenes()
         }
@@ -128,8 +129,8 @@ struct ImmersiveVaultView: View {
             while !Task.isCancelled {
                 if playback.isPlaying {
                     _ = playback.advanceFrame()
-                    timelineScene.updatePlayhead(normalized: playback.normalizedPlayhead)
                 }
+                timelineScene.updatePlayhead(normalized: playback.normalizedPlayhead)
                 try? await Task.sleep(for: .milliseconds(16))
             }
         }
@@ -146,42 +147,31 @@ struct ImmersiveVaultView: View {
     }
 
     private func loadSpatialScenes() {
-        let db = state.db
-        let harness = state.harnessFilter == "all" ? nil : state.harnessFilter
-        let selectedKey = state.selectedSpatialSession?.key
-
-        Task.detached {
-            // Build 3D Timeline snapshot
-            let timelineStore = TimelineStore(db: db)
-            let bounds = (try? timelineStore.fetchTimeBounds())
-            let endTs = bounds?.maxTs ?? Int64(Date().timeIntervalSince1970)
-            let startTs = max(bounds?.minTs ?? (endTs - 30 * 86_400), endTs - 30 * 86_400)
-            let snapshot = try? timelineStore.fetchSnapshot(start: startTs, end: endTs, harness: harness)
-
-            // Build 3D Embedding Space overview
-            let embeddingStore = EmbeddingSpaceStore(db: db)
-            let overview = try? embeddingStore.overview()
-
-            await MainActor.run {
-                if let snapshot {
-                    playback.setWindow(start: snapshot.windowStart, end: snapshot.windowEnd)
-                    timelineScene.update(snapshot: snapshot, selectedSessionKey: selectedKey)
-                    timelineScene.updatePlayhead(normalized: playback.normalizedPlayhead)
-                }
-                if let overview {
-                    embeddingScene.update(overview: overview)
-                }
-            }
+        updateTimelineGeometry()
+        let store = EmbeddingSpaceStore(db: state.db)
+        Task {
+            let overview = try? await Task.detached { try store.overview() }.value
+            if let overview { embeddingScene.update(overview: overview) }
         }
+    }
+
+    private func updateTimelineGeometry() {
+        timelineScene.update(snapshot: state.timeline.visibleSnapshot,
+            selectedSessionKey: state.selectedSpatialSession?.key,
+            enabledCategories: state.timeline.enabledCategories)
+        timelineScene.updatePlayhead(normalized: playback.normalizedPlayhead)
     }
 
     // MARK: - Selection & Hand Actions
 
     private func handleSpatialTap(_ value: EntityTargetValue<SpatialTapGesture.Value>) {
         if let comp = value.entity.components[TimelineSessionComponent.self] {
-            state.selectSpatialSession(key: comp.sessionKey)
+            let point = value.convert(value.location3D, from: .local, to: timelineScene.rootEntity)
+            let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
+            state.selectTimelineSession(key: comp.sessionKey,
+                near: playback.windowStart + Int64(fraction * playback.duration))
             if let snap = timelineScene.currentSnapshot {
-                timelineScene.update(snapshot: snap, selectedSessionKey: comp.sessionKey)
+                timelineScene.update(snapshot: snap, selectedSessionKey: comp.sessionKey, enabledCategories: state.timeline.enabledCategories)
             }
             return
         }
@@ -218,6 +208,7 @@ struct ImmersiveVaultView: View {
     // MARK: - Floating Spatial UI Attachments
 
     private var spatialControlDeck: some View {
+        VStack(spacing: 12) {
         HStack(spacing: 14) {
             Picker("3D Scene", selection: $state.activeSpatialScene) {
                 ForEach(SpatialSceneMode.allCases) { mode in
@@ -227,27 +218,6 @@ struct ImmersiveVaultView: View {
             .pickerStyle(.segmented)
             .frame(width: 280)
 
-            if state.activeSpatialScene == .timeline {
-                Divider().frame(height: 22)
-                Button {
-                    playback.togglePlay()
-                } label: {
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                }
-                .buttonStyle(.bordered)
-
-                Slider(
-                    value: Binding(
-                        get: { playback.normalizedPlayhead },
-                        set: { newVal in
-                            playback.normalizedPlayhead = newVal
-                            timelineScene.updatePlayhead(normalized: newVal)
-                        }
-                    ),
-                    in: 0...1
-                )
-                .frame(width: 180)
-            }
 
             Divider().frame(height: 22)
 
@@ -285,6 +255,13 @@ struct ImmersiveVaultView: View {
             }
             .buttonStyle(.borderedProminent)
         }
+        if state.activeSpatialScene == .timeline {
+            VisionTimelineControls(timeline: state.timeline) {
+                state.reloadTimeline()
+            }
+            .frame(width: 1050)
+        }
+        }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .glassBackgroundEffect()
@@ -320,8 +297,17 @@ struct ImmersiveVaultView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(4)
                 }
+                if let event = state.selectedTimelineEvent {
+                    Text("\(event.category.label) · #\(event.seq) · \(Date(timeIntervalSince1970: Double(event.ts)).formatted(date: .abbreviated, time: .standard))")
+                        .font(.caption.monospacedDigit())
+                    if let tool = event.toolName { Text(tool).font(.caption.monospaced()) }
+                    if let preview = state.selectedTimelinePreview {
+                        Text(preview).font(.caption).lineLimit(8)
+                    }
+                }
                 Button("Open Full Transcript in 2D") {
-                    state.openTranscript(sessionKey: session.key)
+                    state.openTranscript(sessionKey: session.key, seq: state.selectedTimelineEvent?.seq)
+                    state.pendingImmersiveTransition = false
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)

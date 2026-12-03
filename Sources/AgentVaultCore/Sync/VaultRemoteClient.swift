@@ -202,6 +202,8 @@ public struct VaultSyncDeltaResult: Sendable, Equatable {
     public let usageMerged: Int
     public let embeddingGraphUpdated: Bool
     public let embeddingGraphRevision: Int64
+    public let eventCursor: Int64?
+    public let hasMoreEvents: Bool
 }
 
 /// Cross-platform client (visionOS + macOS) that pairs with `VaultSyncServer`,
@@ -326,11 +328,13 @@ public final class VaultRemoteClient: Sendable {
     public func pullDelta(
         sinceTs: Int64,
         graphRevision: Int64,
-        into localDB: VaultDatabase
+        into localDB: VaultDatabase,
+        afterEventID: Int64? = nil
     ) async throws -> VaultSyncDeltaResult {
+        let cursorQuery = afterEventID.map { "&after_event_id=\($0)" } ?? ""
         let (data, _) = try await performRequest(
             method: "GET",
-            pathAndQuery: "/v1/delta?since_ts=\(sinceTs)&graph_rev=\(graphRevision)"
+            pathAndQuery: "/v1/delta?since_ts=\(sinceTs)&graph_rev=\(graphRevision)\(cursorQuery)"
         )
         let delta = try JSONDecoder().decode(VaultSyncDeltaResponse.self, from: data)
 
@@ -363,6 +367,9 @@ public final class VaultRemoteClient: Sendable {
                     e.toolName, e.callId, e.isError, e.onActiveBranch, e.active, e.redactions, e.nativeType
                 ])
             }
+            for (key, length) in delta.eventTextLengths ?? [:] {
+                try db.execute(sql: "UPDATE events SET timeline_text_length = ? WHERE key = ?", arguments: [length, key])
+            }
 
             for u in delta.usage {
                 try u.save(db)
@@ -384,7 +391,9 @@ public final class VaultRemoteClient: Sendable {
             eventsMerged: delta.events.count,
             usageMerged: delta.usage.count,
             embeddingGraphUpdated: updatedGraph,
-            embeddingGraphRevision: delta.embeddingGraphRevision
+            embeddingGraphRevision: delta.embeddingGraphRevision,
+            eventCursor: delta.eventCursor,
+            hasMoreEvents: delta.hasMoreEvents ?? false
         )
     }
 
@@ -475,6 +484,7 @@ public final class VaultRemoteClient: Sendable {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(key) DO UPDATE SET
                         text = excluded.text,
+                        timeline_text_length = LENGTH(excluded.text),
                         raw_json = excluded.raw_json,
                         tool_name = excluded.tool_name,
                         is_error = excluded.is_error
@@ -489,6 +499,31 @@ public final class VaultRemoteClient: Sendable {
             }
         }
         return response
+    }
+
+    public func fetchAllSessionEvents(sessionKey: String, cacheInto database: VaultDatabase? = nil) async throws -> [EventRecord] {
+        var events: [EventRecord] = []
+        while true {
+            try Task.checkCancellation()
+            let page = try await fetchSessionEvents(sessionKey: sessionKey, offset: events.count,
+                limit: 1000, cacheInto: database)
+            events.append(contentsOf: page.events)
+            if events.count >= page.totalCount || page.events.isEmpty { return events }
+        }
+    }
+
+    /// Every page has a stable ID cursor, including dense same-second events.
+    public func pullTimelineWindow(start: Int64, end: Int64, into database: VaultDatabase) async throws {
+        var afterID: Int64 = 0
+        while true {
+            try Task.checkCancellation()
+            let (data, _) = try await performRequest(method: "GET",
+                pathAndQuery: "/v1/timeline?start_ts=\(start)&end_ts=\(end)&after_id=\(afterID)")
+            let page = try JSONDecoder().decode(VaultTimelinePage.self, from: data)
+            try await page.merge(into: database)
+            guard let next = page.nextAfterID, next > afterID else { return }
+            afterID = next
+        }
     }
 
     public func search(request: VaultSyncSearchRequest) async throws -> SearchResponse {
