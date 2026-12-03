@@ -88,6 +88,28 @@ public struct TimelineEvent: Sendable, Hashable {
     }
 }
 
+/// Complete event text admitted to the bounded spatial Text View layer.
+public struct TimelineTextPanel: Identifiable, Sendable {
+    public let sessionKey: String
+    public let seq: Int
+    public let ts: Int64
+    public let category: TimelineEventCategory
+    public let toolName: String?
+    public let text: String
+
+    public var id: String { "\(sessionKey)#\(seq)" }
+
+    public init(sessionKey: String, seq: Int, ts: Int64,
+                category: TimelineEventCategory, toolName: String?, text: String) {
+        self.sessionKey = sessionKey
+        self.seq = seq
+        self.ts = ts
+        self.category = category
+        self.toolName = toolName
+        self.text = text
+    }
+}
+
 /// Lazily fetched transcript line for Tier-2 close-zoom rendering and hover tooltips.
 public struct TimelineTranscriptLine: Sendable, Hashable {
     public let seq: Int

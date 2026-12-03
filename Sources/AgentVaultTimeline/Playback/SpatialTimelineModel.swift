@@ -9,6 +9,10 @@ import AgentVaultCore
 public final class SpatialTimelineModel {
     public let playback: TimelinePlayback
     public var includeSubagents = true
+    public var textViewEnabled = false
+    public private(set) var textPanels: [TimelineTextPanel] = []
+    public private(set) var textRevision = 0
+    private var textRequestRevision = 0
     public var enabledCategories = Set(TimelineEventCategory.allCases)
     public private(set) var availableHarnesses = HarnessKind.allCases.map(\.rawValue)
     public var enabledHarnesses = Set(HarnessKind.allCases.map(\.rawValue))
@@ -83,11 +87,52 @@ public final class SpatialTimelineModel {
             sparkline = result.1
             revision += 1
             isLoading = false
+            await refreshTextPanels(db: db)
         } catch {
             guard request == requestRevision else { return }
             loadError = error.localizedDescription
             isLoading = false
         }
+    }
+
+    /// Loads complete text only for the 24 visible events closest to the playhead.
+    public func refreshTextPanels(db: VaultDatabase) async {
+        textRequestRevision += 1
+        let request = textRequestRevision
+        textPanels = []
+        textRevision += 1
+        guard textViewEnabled else { return }
+
+        let playhead = Int64(playback.playhead)
+        let candidates = visibleSnapshot.sessions.flatMap { session in
+            session.events.filter { enabledCategories.contains($0.category) }.map { event in
+                (session.key, event)
+            }
+        }
+        .sorted {
+            let left = abs(Double($0.1.ts - playhead))
+            let right = abs(Double($1.1.ts - playhead))
+            return left == right ? $0.1.seq < $1.1.seq : left < right
+        }
+        .prefix(24)
+        let selected = Array(candidates)
+        let requests = Dictionary(grouping: selected, by: { $0.0 })
+            .mapValues { $0.map { $0.1.seq } }
+        let store = TimelineStore(db: db)
+        let texts = await Task.detached(priority: .utility) {
+            var result: [String: [Int: String]] = [:]
+            for (sessionKey, sequences) in requests {
+                result[sessionKey] = (try? store.fetchEventTexts(sessionKey: sessionKey, sequences: sequences)) ?? [:]
+            }
+            return result
+        }.value
+        guard request == textRequestRevision, textViewEnabled else { return }
+        textPanels = selected.map { sessionKey, event in
+            TimelineTextPanel(sessionKey: sessionKey, seq: event.seq, ts: event.ts,
+                              category: event.category, toolName: event.toolName,
+                              text: texts[sessionKey]?[event.seq] ?? "[Text unavailable in local replica]")
+        }
+        textRevision += 1
     }
 
     /// Return whether the command needs a new data query. Playback never starts a network fetch.

@@ -41,6 +41,21 @@ public final class TimelineStore: Sendable {
         }
     }
 
+    /// Loads complete text for a small, already selected set of timeline events.
+    public func fetchEventTexts(sessionKey: String, sequences: [Int]) throws -> [Int: String] {
+        guard !sequences.isEmpty else { return [:] }
+        return try db.dbPool.read { db in
+            let placeholders = Array(repeating: "?", count: sequences.count).joined(separator: ",")
+            let sql = "SELECT seq, text FROM events WHERE active = 1 AND session_key = ? AND seq IN (\(placeholders))"
+            var arguments: [any DatabaseValueConvertible] = [sessionKey]
+            arguments.append(contentsOf: sequences)
+            let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))
+            return Dictionary(uniqueKeysWithValues: rows.map { row in
+                (row["seq"] as Int, (row["text"] as String?) ?? "[No text content]")
+            })
+        }
+    }
+
     /// Returns binned event counts across `[start, end]` for the 2D minimap sparkline.
     public func fetchDensitySparkline(
         start: Int64,

@@ -65,6 +65,7 @@ struct ImmersiveVaultView: View {
         }
         .onChange(of: state.timeline.revision) { _, _ in updateTimelineGeometry() }
         .onChange(of: state.timeline.enabledCategories) { _, _ in updateTimelineGeometry() }
+        .onChange(of: state.timeline.textRevision) { _, _ in updateTimelineGeometry() }
         .onChange(of: state.timeline.enabledHarnesses) { _, _ in updateTimelineGeometry() }
         .onChange(of: state.selectedSpatialSession?.key) { _, _ in updateTimelineGeometry() }
         .onChange(of: state.syncRevision) { _, _ in
@@ -123,6 +124,7 @@ struct ImmersiveVaultView: View {
             selectedSessionKey: state.selectedSpatialSession?.key,
             enabledCategories: state.timeline.enabledCategories)
         timelineScene.updatePlayhead(normalized: playback.normalizedPlayhead)
+        timelineScene.updateTextPlanes(snapshot: state.timeline.visibleSnapshot, panels: state.timeline.textPanels)
         interaction.registerTargets(in: timelineScene.rootEntity)
     }
 
@@ -200,9 +202,11 @@ struct ImmersiveVaultView: View {
             .buttonStyle(.borderedProminent)
         }
         if state.activeSpatialScene == .timeline {
-            VisionTimelineControls(timeline: state.timeline) {
+            VisionTimelineControls(timeline: state.timeline, reload: {
                 state.reloadTimeline()
-            }
+            }, textChanged: {
+                Task { await state.timeline.refreshTextPanels(db: state.db) }
+            })
             .frame(width: 1320)
         }
         }

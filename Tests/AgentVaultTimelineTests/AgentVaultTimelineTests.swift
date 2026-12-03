@@ -59,7 +59,7 @@ final class AgentVaultTimelineTests: XCTestCase {
             let events: [EventRecord] = [
                 EventRecord(key: "e1", sessionKey: "sess-1", seq: 1, ts: 2005, kind: "user", text: "Build timeline"),
                 EventRecord(key: "e2", sessionKey: "sess-1", seq: 2, ts: 2010, kind: "thinking", text: "Planning Metal shaders"),
-                EventRecord(key: "e3", sessionKey: "sess-1", seq: 3, ts: 2015, kind: "tool_call", text: "swift test", toolName: "Bash"),
+                EventRecord(key: "e3", sessionKey: "sess-1", seq: 3, ts: 2015, kind: "tool_call", text: String(repeating: "swift test\n", count: 100), toolName: "Bash"),
                 EventRecord(key: "e4", sessionKey: "sess-1", seq: 4, ts: 2020, kind: "tool_result", text: "compile error", toolName: "Bash", isError: 1),
                 EventRecord(key: "e5", sessionKey: "sess-1", seq: 5, ts: 2030, kind: "assistant", text: "Fixed and built!")
             ]
@@ -83,6 +83,9 @@ final class AgentVaultTimelineTests: XCTestCase {
         XCTAssertEqual(lines.count, 5)
         XCTAssertEqual(lines[3].category, .error)
         XCTAssertEqual(lines[3].toolName, "Bash")
+        let fullText = try store.fetchEventTexts(sessionKey: "sess-1", sequences: [3, 999])
+        XCTAssertEqual(fullText[3], String(repeating: "swift test\n", count: 100))
+        XCTAssertNil(fullText[999])
     }
 
     @MainActor
