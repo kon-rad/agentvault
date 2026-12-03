@@ -66,6 +66,7 @@ public final class VisionAppState: ObservableObject {
     // Companion Sync (m1max)
     @Published public var endpoint: VaultRemoteEndpoint?
     @Published public var discoveredHosts: [DiscoveredVaultHost] = []
+    @Published public var discoveryStatus: VaultDiscoveryStatus = .searching
     @Published public var isSyncing = false
     @Published public var isOnline = false
     @Published public var syncStatusText: String = "Not paired with Mac"
@@ -125,6 +126,8 @@ public final class VisionAppState: ObservableObject {
             self.endpoint = saved
             self.remoteClient = VaultRemoteClient(endpoint: saved)
             self.syncStatusText = "Paired with \(saved.host)"
+        } else {
+            self.selectedTab = .settings
         }
 
         reloadLocalState()
@@ -138,18 +141,14 @@ public final class VisionAppState: ObservableObject {
     }
 
     public func startBonjourDiscovery() {
-        let browser = VaultBonjourBrowser { [weak self] hosts in
+        bonjourBrowser?.stop()
+        let browser = VaultBonjourBrowser(onStatus: { [weak self] status in
+            Task { @MainActor [weak self] in self?.discoveryStatus = status }
+        }) { [weak self] hosts in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.discoveredHosts = hosts
-                // Automatically update LAN host if we're paired and Bonjour found the Mac
-                if let first = hosts.first, var ep = self.endpoint, ep.host != first.host {
-                    ep.host = first.host
-                    ep.port = first.port
-                    self.endpoint = ep
-                    self.remoteClient = VaultRemoteClient(endpoint: ep)
-                    VaultRemoteEndpointStore.save(ep)
-                }
+                self?.discoveredHosts = hosts
+                // A Bonjour advertisement does not authenticate the previously paired Mac.
+                // Keep its saved endpoint rather than replacing it with an arbitrary server.
             }
         }
         self.bonjourBrowser = browser
@@ -179,8 +178,8 @@ public final class VisionAppState: ObservableObject {
         do {
             let payload = try await VaultRemoteClient.pair(host: host, port: port, code: code)
             let ep = VaultRemoteEndpoint(
-                host: host,
-                tailscaleHost: tailscaleHost ?? payload.tailscaleHost ?? VaultSyncConstants.defaultTailscaleHost,
+                host: host.trimmingCharacters(in: .whitespacesAndNewlines),
+                tailscaleHost: tailscaleHost,
                 port: payload.port,
                 token: payload.token
             )

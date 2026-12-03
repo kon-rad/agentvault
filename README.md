@@ -135,7 +135,9 @@ cd ..
 swift run av serve --pair
 ```
 
-In the headset app's Settings, choose the reachable Mac, use port `8742`, enter the six-digit code and select **Pair & Sync**. `--pair` rotates existing credentials. Run one listener on that port.
+Keep the headset and Mac on the same Wi-Fi and allow **Local Network** access for AgentVault on both devices. In the headset app's Settings, Bonjour finds reachable Macs automatically and selects the Mac when exactly one is available. Enter its six-digit code and select **Pair & Sync**. Internet and Tailscale are not required for LAN pairing. Use **Find Macs Again** after changing permission or Wi-Fi. If discovery is unavailable, enable **Enter Mac address manually**, enter the Mac's LAN address or `.local` hostname and port `8742`. The Tailscale fallback is optional and used only when explicitly configured. `--pair` rotates existing credentials. Run one listener on that port.
+
+For an opt-in live Bonjour discovery and pairing check on a Mac with local-network permission, run `AGENTVAULT_TEST_BONJOUR=1 swift test --filter liveBonjourDiscovery`. The ordinary test suite skips this network-dependent check.
 
 **Build status, 2026-12-03:** the full Simulator app build, unsigned physical-device SDK build and macOS tests pass locally with Xcode 27.2. Required microphone, speech, hands, local-network, Bonjour, local ATS and multiple-scene declarations persist through XcodeGen regeneration. A signed headset install and launch remain unverified. Development installation requires a signed-in Xcode development account and paired Vision Pro. A runnable visionOS Simulator also requires installing its runtime separately from the SDK.
 

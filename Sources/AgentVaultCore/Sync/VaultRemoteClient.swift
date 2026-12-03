@@ -10,83 +10,147 @@ public struct DiscoveredVaultHost: Identifiable, Hashable, Sendable {
     public let port: UInt16
 
     public init(name: String, host: String, port: UInt16) {
-        self.id = "\(host):\(port)"
+        // Network.framework includes %interface on IPv4 endpoints as well.
+        // IPv4 URLs cannot carry a scope; IPv6 link-local URLs require it.
+        let address = host.contains(":") ? host : String(host.prefix { $0 != "%" })
+        self.id = "\(address):\(port)"
         self.name = name
-        self.host = host
+        self.host = address
         self.port = port
     }
 }
 
 /// Discovers `AgentVault` sync servers advertising `_agentvault._tcp` on the local Wi-Fi network.
+public enum VaultDiscoveryStatus: Equatable, Sendable {
+    case searching
+    case localNetworkDenied
+    case unavailable(String)
+
+    public var message: String {
+        switch self {
+        case .searching: return "Looking for Macs on your local network..."
+        case .localNetworkDenied:
+            return "Local Network access is blocked. Enable AgentVault in Settings > Privacy & Security > Local Network, then Find Macs Again."
+        case .unavailable(let reason): return "Mac discovery unavailable: \(reason)"
+        }
+    }
+}
+
 public final class VaultBonjourBrowser: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.agentvault.bonjour-browser")
     private var browser: NWBrowser?
     private let onUpdate: @Sendable ([DiscoveredVaultHost]) -> Void
+    private let onStatus: @Sendable (VaultDiscoveryStatus) -> Void
     private var resolvedHosts: [String: DiscoveredVaultHost] = [:]
+    private var connections: [String: NWConnection] = [:]
+    private var generation = 0
 
-    public init(onUpdate: @escaping @Sendable ([DiscoveredVaultHost]) -> Void) {
+    public init(
+        onStatus: @escaping @Sendable (VaultDiscoveryStatus) -> Void = { _ in },
+        onUpdate: @escaping @Sendable ([DiscoveredVaultHost]) -> Void
+    ) {
+        self.onStatus = onStatus
         self.onUpdate = onUpdate
     }
 
     public func start() {
-        stop()
-        let descriptor = NWBrowser.Descriptor.bonjour(type: VaultSyncConstants.bonjourServiceType, domain: nil)
-        let params = NWParameters()
-        params.includePeerToPeer = true
-        let browser = NWBrowser(for: descriptor, using: params)
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            self?.handleResults(results)
+        queue.async { [self] in
+            stopLocked()
+            let current = generation
+            onStatus(.searching)
+            let descriptor = NWBrowser.Descriptor.bonjour(type: VaultSyncConstants.bonjourServiceType, domain: nil)
+            let params = NWParameters.tcp
+            params.includePeerToPeer = true
+            let browser = NWBrowser(for: descriptor, using: params)
+            browser.stateUpdateHandler = { [weak self] state in
+                guard let self, self.generation == current else { return }
+                switch state {
+                case .waiting(let error), .failed(let error):
+                    // DNS-SD's PolicyDenied is the local-network privacy gate.
+                    if case .dns(-65570) = error { self.onStatus(.localNetworkDenied) }
+                    else { self.onStatus(.unavailable(error.localizedDescription)) }
+                case .ready: self.onStatus(.searching)
+                default: break
+                }
+            }
+            browser.browseResultsChangedHandler = { [weak self] results, _ in
+                guard let self, self.generation == current else { return }
+                self.handleResults(results)
+            }
+            self.browser = browser
+            browser.start(queue: queue)
         }
-        self.browser = browser
-        browser.start(queue: queue)
     }
 
-    public func stop() {
+    public func stop() { queue.async { [self] in stopLocked() } }
+
+    private func stopLocked() {
+        generation += 1
+        browser?.stateUpdateHandler = nil
+        browser?.browseResultsChangedHandler = nil
         browser?.cancel()
         browser = nil
+        for connection in connections.values {
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+        }
+        connections.removeAll()
+        resolvedHosts.removeAll()
+        onUpdate([])
     }
 
     private func handleResults(_ results: Set<NWBrowser.Result>) {
-        let activeNames = Set(results.compactMap { result -> String? in
-            if case .service(let name, _, _, _) = result.endpoint { return name }
-            return nil
-        })
-        resolvedHosts = resolvedHosts.filter { activeNames.contains($0.key) }
-
+        let activeKeys = Set(results.map { String(describing: $0.endpoint) })
+        resolvedHosts = resolvedHosts.filter { activeKeys.contains($0.key) }
+        for key in Array(connections.keys) where !activeKeys.contains(key) { finishResolution(key) }
         for result in results {
             guard case .service(let name, _, _, _) = result.endpoint else { continue }
-            if resolvedHosts[name] != nil { continue }
-            resolveEndpoint(name: name, endpoint: result.endpoint)
+            let key = String(describing: result.endpoint)
+            guard resolvedHosts[key] == nil, connections[key] == nil else { continue }
+            resolveEndpoint(name: name, key: key, endpoint: result.endpoint)
         }
-        onUpdate(Array(resolvedHosts.values).sorted { $0.name < $1.name })
+        publishHosts()
     }
 
-    private func resolveEndpoint(name: String, endpoint: NWEndpoint) {
-        let conn = NWConnection(to: endpoint, using: .tcp)
-        conn.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
-            if case .ready = state {
-                if let remote = conn.currentPath?.remoteEndpoint,
-                   case .hostPort(let host, let port) = remote {
-                    let hostStr: String
-                    switch host {
-                    case .ipv4(let v4): hostStr = "\(v4)"
-                    case .ipv6(let v6):
-                        let raw = "\(v6)"
-                        hostStr = raw.contains("%") ? String(raw.prefix { $0 != "%" }) : raw
-                    case .name(let dns, _): hostStr = dns
-                    @unknown default: hostStr = "\(host)"
-                    }
-                    let discovered = DiscoveredVaultHost(name: name, host: hostStr, port: port.rawValue)
-                    self.resolvedHosts[name] = discovered
-                    self.onUpdate(Array(self.resolvedHosts.values).sorted { $0.name < $1.name })
+    private func publishHosts() {
+        onUpdate(Array(Set(resolvedHosts.values)).sorted { $0.name < $1.name })
+    }
+
+    private func finishResolution(_ key: String) {
+        guard let connection = connections.removeValue(forKey: key) else { return }
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+    }
+
+    private func resolveEndpoint(name: String, key: String, endpoint: NWEndpoint) {
+        let parameters = NWParameters.tcp
+        parameters.includePeerToPeer = true
+        let connection = NWConnection(to: endpoint, using: parameters)
+        connections[key] = connection
+        let current = generation
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection, self.generation == current else { return }
+            switch state {
+            case .ready:
+                if case .hostPort(let host, let port)? = connection.currentPath?.remoteEndpoint {
+                    // Preserve the IPv6 interface scope (for example %en0).
+                    self.resolvedHosts[key] = DiscoveredVaultHost(name: name, host: "\(host)", port: port.rawValue)
+                    self.publishHosts()
                 }
-                conn.cancel()
-            } else if case .failed = state {
-                conn.cancel()
+                self.finishResolution(key)
+            case .waiting:
+                if connection.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                    self.onStatus(.localNetworkDenied)
+                }
+            case .failed: self.finishResolution(key)
+            default: break
             }
         }
-        conn.start(queue: queue)
+        connection.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + 10) { [weak self, weak connection] in
+            guard let self, let connection, self.connections[key] === connection else { return }
+            self.finishResolution(key)
+        }
     }
 }
 
@@ -147,6 +211,7 @@ public final class VaultRemoteClient: Sendable {
     public enum ClientError: LocalizedError {
         case invalidEndpoint
         case unauthorized
+        case invalidPairingCode
         case serverError(Int, String)
         case networkUnavailable(String)
 
@@ -154,6 +219,7 @@ public final class VaultRemoteClient: Sendable {
             switch self {
             case .invalidEndpoint: return "No valid AgentVault sync host configured"
             case .unauthorized: return "Pairing token rejected by Mac server (401)"
+            case .invalidPairingCode: return "Pairing code rejected. Enter the current six-digit code from AgentVault Settings on your Mac."
             case .serverError(let code, let msg): return "Sync server error (\(code)): \(msg)"
             case .networkUnavailable(let msg): return "Unable to reach Mac sync server: \(msg)"
             }
@@ -177,6 +243,8 @@ public final class VaultRemoteClient: Sendable {
         port: UInt16 = VaultSyncConstants.defaultPort,
         code: String
     ) async throws -> VaultSyncPairingPayload {
+        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else { throw ClientError.invalidEndpoint }
         let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
         guard let url = URL(string: "http://\(formattedHost):\(port)/v1/pair") else {
             throw ClientError.invalidEndpoint
@@ -186,15 +254,36 @@ public final class VaultRemoteClient: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(VaultSyncPairRequest(code: code))
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let config = URLSessionConfiguration.ephemeral
+        config.waitsForConnectivity = true
+        config.timeoutIntervalForResource = 15
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let data: Data
+        let resp: URLResponse
+        do { (data, resp) = try await session.data(for: req) }
+        catch {
+            if (error as? URLError)?.code == .cancelled { throw error }
+            throw ClientError.networkUnavailable(connectionErrorDescription(error, host: host))
+        }
         guard let http = resp as? HTTPURLResponse else {
             throw ClientError.networkUnavailable("Non-HTTP response")
         }
-        if http.statusCode == 401 { throw ClientError.unauthorized }
+        if http.statusCode == 401 { throw ClientError.invalidPairingCode }
         guard (200..<300).contains(http.statusCode) else {
             throw ClientError.serverError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
         return try JSONDecoder().decode(VaultSyncPairingPayload.self, from: data)
+    }
+
+    public static func connectionErrorDescription(_ error: Error, host: String) -> String {
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet:
+            return "Cannot connect to \(host). Enable AgentVault in Settings > Privacy & Security > Local Network and keep the headset and Mac on the same Wi-Fi. Internet and Tailscale are not required for local pairing."
+        case .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed:
+            return "Cannot reach \(host). Open AgentVault on your Mac, enable Local Network access on both devices, and use the same Wi-Fi. Try Find Macs Again or check the manual address and port."
+        default: return error.localizedDescription
+        }
     }
 
     public func health() async throws -> VaultSyncHealthResponse {
@@ -461,7 +550,7 @@ public final class VaultRemoteClient: Sendable {
                 continue
             }
         }
-        throw ClientError.networkUnavailable(lastError.localizedDescription)
+        throw ClientError.networkUnavailable(Self.connectionErrorDescription(lastError, host: endpoint.host))
     }
 }
 

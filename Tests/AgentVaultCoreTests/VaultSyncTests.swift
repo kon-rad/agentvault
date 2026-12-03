@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 import GRDB
 @testable import AgentVaultCore
@@ -11,6 +12,73 @@ struct VaultSyncTests {
         #expect(endpoint.candidateBaseURLs().map(\.host) == ["studio.local"])
         let withFallback = VaultRemoteEndpoint(host: "studio.local", tailscaleHost: "studio.example.ts.net", token: "test-token")
         #expect(withFallback.candidateBaseURLs().map(\.host) == ["studio.local", "studio.example.ts.net"])
+    }
+
+    @Test("Local pairing errors explain LAN permission rather than requiring internet")
+    func localPairingErrors() {
+        let offline = VaultRemoteClient.connectionErrorDescription(URLError(.notConnectedToInternet), host: "example.local")
+        #expect(offline.contains("Local Network"))
+        #expect(offline.contains("example.local"))
+        #expect(offline.contains("not required"))
+        let timeout = VaultRemoteClient.connectionErrorDescription(URLError(.timedOut), host: "example.local")
+        #expect(timeout.contains("Find Macs Again"))
+        #expect(VaultDiscoveryStatus.localNetworkDenied.message.contains("Settings"))
+    }
+
+    @Test("Discovered IPv4 addresses remove interface suffixes that break HTTP URLs")
+    func scopedIPv4Endpoint() throws {
+        let discovered = DiscoveredVaultHost(name: "Fixture Mac", host: "192.0.2.42%en0", port: 8742)
+        #expect(discovered.host == "192.0.2.42")
+        let endpoint = VaultRemoteEndpoint(host: discovered.host, tailscaleHost: nil, token: "fixture")
+        #expect(try #require(endpoint.candidateBaseURLs().first).host == "192.0.2.42")
+    }
+
+    @Test("IPv6 link-local pairing URLs retain their interface scope")
+    func scopedIPv6Endpoint() throws {
+        let endpoint = VaultRemoteEndpoint(host: "fe80::1234%en0", tailscaleHost: nil, token: "fixture")
+        let url = try #require(endpoint.candidateBaseURLs().first)
+        #expect(url.absoluteString.contains("fe80::1234%25en0"))
+    }
+
+    @Test("Bonjour discovers a reachable advertised Mac without Tailscale",
+          .enabled(if: ProcessInfo.processInfo.environment["AGENTVAULT_TEST_BONJOUR"] == "1"))
+    func liveBonjourDiscovery() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let server = VaultSyncServer(db: try VaultDatabase.inMemory(), config: .init(
+            port: 0, tailscaleHost: nil,
+            pairingFileURL: directory.appendingPathComponent("pairing.json"),
+            snapshotCacheDirectory: directory, advertiseBonjour: true
+        ))
+        try server.start()
+        defer { server.stop() }
+        let (updates, continuation) = AsyncStream<[DiscoveredVaultHost]>.makeStream()
+        let browser = VaultBonjourBrowser { continuation.yield($0) }
+        browser.start()
+        defer { browser.stop(); continuation.finish() }
+        let port = server.actualPort
+        let discovered = try await withThrowingTaskGroup(of: DiscoveredVaultHost.self) { group in
+            group.addTask {
+                for await hosts in updates {
+                    if let host = hosts.first(where: { $0.port == port }) { return host }
+                }
+                throw URLError(.cannotFindHost)
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(12))
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            return try await #require(group.next())
+        }
+        let paired = try await VaultRemoteClient.pair(host: discovered.host, port: discovered.port, code: server.pairingPayload.shortCode)
+        #expect(paired.token == server.pairingPayload.token)
+        do {
+            _ = try await VaultRemoteClient.pair(host: discovered.host, port: discovered.port, code: "invalid")
+            Issue.record("An invalid pairing code was accepted")
+        } catch VaultRemoteClient.ClientError.invalidPairingCode {
+            // Expected: report code rejection separately from connectivity.
+        }
     }
 
     @Test("LZFSE compression round-trips binary payloads cleanly")
@@ -171,7 +239,7 @@ struct VaultSyncTests {
         #expect(port > 0)
 
         // 1. Pair using 6-digit short code
-        let paired = try await VaultRemoteClient.pair(host: "127.0.0.1", port: port, code: server.pairingPayload.shortCode)
+        let paired = try await VaultRemoteClient.pair(host: " 127.0.0.1\n", port: port, code: server.pairingPayload.shortCode)
         #expect(paired.token == server.pairingPayload.token)
 
         let client = VaultRemoteClient(endpoint: VaultRemoteEndpoint(host: "127.0.0.1", tailscaleHost: nil, port: port, token: paired.token))
