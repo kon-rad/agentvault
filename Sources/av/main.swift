@@ -61,7 +61,7 @@ extension AgentVaultCLI {
     }
 
     struct Embed: AsyncParsableCommand {
-        static let configuration = CommandConfiguration(abstract: "Backfill embeddings for eligible prose")
+        static let configuration = CommandConfiguration(abstract: "Resume the embedding backlog for one model across all harnesses")
         @Option(help: "Embedding model name (defaults to config.yaml)") var model: String?
         @Flag(help: "Output JSON") var json = false
 
@@ -71,17 +71,31 @@ extension AgentVaultCLI {
             if let model { cfg.model = model }
             let client = LocalEmbeddingClient(config: cfg)
             let engine = SyncEngine(db: db, embedder: client)
-            let res = try await engine.embedPending()
+            let showProgress = !json && isatty(STDERR_FILENO) != 0
+            let res = try await engine.drainEmbeddings { progress in
+                if showProgress {
+                    let message = "Examined \(progress.examined) events, embedded \(progress.embedded) chunks, skipped \(progress.skippedJunk) events.\n"
+                    FileHandle.standardError.write(Data(message.utf8))
+                }
+            }
             if json {
                 printJSON([
                     "schema": "av/1",
                     "model": cfg.model,
                     "embedded": res.embedded,
                     "skipped_junk": res.skippedJunk,
-                    "offline": res.offline
+                    "offline": res.offline,
+                    "events_examined": res.examined,
+                    "pages": res.pages,
+                    "complete": !res.offline
                 ])
             } else {
-                print("Embedded \(res.embedded) chunks using \(cfg.model) (\(res.skippedJunk) junk skipped)\(res.offline ? " [server offline]" : "").")
+                print("Model \(cfg.model): examined \(res.examined) events, embedded \(res.embedded) chunks, skipped \(res.skippedJunk) events.")
+                if res.offline {
+                    print("Backfill paused after an embedding provider failure. Check the provider and rerun the same command to resume.")
+                } else {
+                    print("Backfill complete. No pending events for this model.")
+                }
             }
         }
     }

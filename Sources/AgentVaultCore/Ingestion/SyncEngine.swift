@@ -137,101 +137,35 @@ public final class SyncEngine: Sendable {
         return summary
     }
 
-    public func embedPending(batchSize: Int = 32) async throws -> (embedded: Int, skippedJunk: Int, offline: Bool) {
-        let model = embedder.modelName
-        let candidates: [(event: EventRecord, session: SessionRecord)] = try await db.dbPool.read { db in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT e.*, s.key AS s_key, s.harness AS s_harness, s.machine AS s_machine,
-                       s.native_id AS s_native_id, s.title AS s_title, s.first_prompt AS s_first_prompt,
-                       s.project_root AS s_project_root, s.started_at AS s_started_at
-                FROM events e
-                JOIN sessions s ON s.key = e.session_key
-                LEFT JOIN event_embeddings emb ON emb.event_id = e.id AND emb.model = ?
-                WHERE emb.id IS NULL
-                  AND e.kind IN ('user', 'assistant')
-                  AND e.on_active_branch = 1
-                  AND e.active = 1
-                LIMIT 500
-                """, arguments: [model])
+    /// Process at most one deterministic page after ingestion.
+    public func embedPending(batchSize: Int = 32) async throws -> EmbeddingPassResult {
+        try await EmbeddingWorker(db: db, provider: embedder).page(batchSize: batchSize)
+    }
 
-            return rows.map { row in
-                let evt = EventRecord(
-                    id: row["id"],
-                    key: row["key"],
-                    sessionKey: row["session_key"],
-                    seq: row["seq"],
-                    ts: row["ts"],
-                    kind: row["kind"],
-                    text: row["text"]
-                )
-                let sess = SessionRecord(
-                    key: row["s_key"],
-                    harness: row["s_harness"],
-                    machine: row["s_machine"],
-                    nativeId: row["s_native_id"],
-                    title: row["s_title"],
-                    firstPrompt: row["s_first_prompt"],
-                    projectRoot: row["s_project_root"],
-                    startedAt: row["s_started_at"]
-                )
-                return (evt, sess)
+    public func drainEmbeddings(
+        batchSize: Int = 32,
+        onProgress: (@Sendable (EmbeddingPassResult) -> Void)? = nil
+    ) async throws -> EmbeddingPassResult {
+        var total = EmbeddingPassResult()
+        let worker = EmbeddingWorker(db: db, provider: embedder)
+        var cursor: Int64?
+        while true {
+            try Task.checkCancellation()
+            let page = try await worker.page(batchSize: batchSize, after: cursor)
+            if page.examined == 0 {
+                // Recheck once from the beginning for work invalidated during this sweep.
+                if cursor == nil { return total }
+                cursor = nil
+                continue
             }
+            cursor = page.lastEventID
+            total.embedded += page.embedded
+            total.skippedJunk += page.skippedJunk
+            total.examined += page.examined
+            total.pages += page.pages
+            total.offline = page.offline
+            onProgress?(total)
+            if page.offline { return total }
         }
-
-        var items: [(eventId: Int64, sessionKey: String, chunk: EmbeddingChunk)] = []
-        var skippedJunk = 0
-
-        for (evt, sess) in candidates {
-            guard let evtId = evt.id else { continue }
-            let chunks = EmbeddingHygiene.prepare(event: evt, session: sess, model: model)
-            if chunks.isEmpty {
-                skippedJunk += 1
-            } else {
-                for c in chunks {
-                    items.append((evtId, sess.key, c))
-                }
-            }
-        }
-
-        guard !items.isEmpty else {
-            return (0, skippedJunk, false)
-        }
-
-        var embeddedCount = 0
-        let now = Int64(Date().timeIntervalSince1970)
-
-        for start in stride(from: 0, to: items.count, by: batchSize) {
-            let slice = Array(items[start..<min(start + batchSize, items.count)])
-            let texts = slice.map(\.chunk.textForEmbedding)
-            let vectors: [[Float]]
-            do {
-                vectors = try await embedder.embed(texts: texts)
-            } catch {
-                return (embeddedCount, skippedJunk, true)
-            }
-
-            let added = try await db.dbPool.write { db -> Int in
-                var count = 0
-                for (item, vec) in zip(slice, vectors) {
-                    let rec = EventEmbeddingRecord(
-                        eventId: item.eventId,
-                        sessionKey: item.sessionKey,
-                        chunkIndex: item.chunk.chunkIndex,
-                        contentHash: item.chunk.contentHash,
-                        model: model,
-                        dims: vec.count,
-                        vector: LocalEmbeddingClient.packFloat16(vec),
-                        createdAt: now,
-                        indexedText: item.chunk.textForEmbedding
-                    )
-                    try rec.save(db)
-                    count += 1
-                }
-                return count
-            }
-            embeddedCount += added
-        }
-
-        return (embeddedCount, skippedJunk, false)
     }
 }
