@@ -82,6 +82,7 @@ public final class VisionAppState: ObservableObject {
     @Published public var isImmersiveOpen = false
     @Published public var activeSpatialScene: SpatialSceneMode = .timeline
     @Published public var immersionChoice: VisionImmersionChoice = .progressive
+    @Published public var spatialResetRevision = 0
     @Published public var spatialScale: Float = 1.0
     @Published public var spatialOffset: SIMD3<Float> = SIMD3<Float>(0, 1.35, -1.9)
     @Published public var spatialYaw: Float = 0.0
@@ -488,6 +489,7 @@ public final class VisionAppState: ObservableObject {
     // MARK: - Spatial Helpers
 
     public func resetSpatialTransform() {
+        spatialResetRevision += 1
         spatialScale = 1.0
         spatialOffset = SIMD3<Float>(0, 1.35, -1.9)
         spatialYaw = 0.0
