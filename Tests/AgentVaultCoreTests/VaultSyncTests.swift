@@ -81,6 +81,34 @@ struct VaultSyncTests {
         }
     }
 
+    @Test("A valid size header for a real 516.5 MiB replica reaches decompression")
+    func largeReplicaHeader() {
+        var size = UInt64(541_589_504).littleEndian
+        let header = withUnsafeBytes(of: &size) { Data($0) }
+        // Missing compressed data must fail decoding, not reject a supported size.
+        #expect(throws: VaultSyncCompression.CompressionError.decompressionFailed) {
+            _ = try VaultSyncCompression.decompress(header)
+        }
+    }
+
+    @Test("Oversized and overflowing replica sizes are rejected before allocation")
+    func oversizedReplicaHeaders() throws {
+        for value in [VaultSyncCompression.maxUncompressedBytes + 1, UInt64.max] {
+            var size = value.littleEndian
+            let header = withUnsafeBytes(of: &size) { Data($0) }
+            #expect(throws: VaultSyncCompression.CompressionError.payloadTooLarge(value)) {
+                _ = try VaultSyncCompression.decompress(header)
+            }
+        }
+        #expect(throws: VaultSyncCompression.CompressionError.invalidHeader) {
+            _ = try VaultSyncCompression.decompress(Data([1, 2, 3]))
+        }
+        #expect(throws: VaultSyncCompression.CompressionError.invalidHeader) {
+            _ = try VaultSyncCompression.decompress(Data(repeating: 0, count: 9))
+        }
+        #expect(try VaultSyncCompression.decompress(Data(repeating: 0, count: 8)).isEmpty)
+    }
+
     @Test("LZFSE compression round-trips binary payloads cleanly")
     func compressionRoundTrip() throws {
         let sample = Data(String(repeating: "AgentVault spatial timeline data 1234567890\n", count: 500).utf8)
