@@ -37,7 +37,8 @@ struct VoiceControlButton: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("Voice Control · Click or ⌘⇧V to toggle, or hold ⌥Space for Push-to-Talk")
+            .help("Voice Control · Click or ⌘⇧V to turn continuous listening on or off")
+            .accessibilityValue(controller.isVoiceEnabled ? "On" : "Off")
             .onChange(of: controller.phase.isRecording) { _, recording in
                 pulse = recording
             }
@@ -71,8 +72,10 @@ struct VoiceControlButton: View {
     }
 
     private var buttonLabel: String {
+        if controller.isVoiceEnabled { return "Voice On" }
+        if controller.isStartingRecording { return "Starting..." }
         switch controller.phase {
-        case .idle: return "Voice"
+        case .idle: return "Voice Off"
         case .recording: return "Listening..."
         case .transcribing: return "Transcribing..."
         case .thinking: return "Thinking..."
@@ -126,7 +129,7 @@ struct VoiceControlButton: View {
     }
 }
 
-// MARK: - Top-Center Floating Feedback Pill
+// MARK: - Feedback Within the Visualization
 
 struct VoiceFeedbackOverlay: View {
     @ObservedObject var controller: VoiceController
@@ -135,7 +138,7 @@ struct VoiceFeedbackOverlay: View {
 
     var body: some View {
         Group {
-            switch controller.phase {
+            switch controller.displayPhase {
             case .idle:
                 EmptyView()
 
@@ -158,7 +161,7 @@ struct VoiceFeedbackOverlay: View {
                 failedToast(error: error)
             }
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: controller.phase)
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: controller.displayPhase)
     }
 
     private func recordingPill(level: Float, partial: String) -> some View {
@@ -171,13 +174,16 @@ struct VoiceFeedbackOverlay: View {
                     .font(.callout.weight(.medium))
                     .lineLimit(2)
                     .frame(maxWidth: 380, alignment: .leading)
-                Text("Release ⌥Space or pause to finish · Esc to cancel")
+                Text(controller.isVoiceEnabled
+                     ? "Pause to send · Stays on for your next command · Esc to turn off"
+                     : "Release ⌥Space or pause to finish · Esc to cancel")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
 
-            Button("Stop") {
-                controller.stopAndProcess()
+            Button(controller.isVoiceEnabled ? "Turn Off" : "Send") {
+                if controller.isVoiceEnabled { controller.cancelRecording() }
+                else { controller.stopAndProcess() }
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
@@ -307,7 +313,11 @@ struct VoiceFeedbackOverlay: View {
                 }
             }
             Button("Try Again") {
-                controller.toggleRecording()
+                controller.dismissBanner()
+                if !controller.phase.isRecording && !controller.isStartingRecording {
+                    controller.cancelRecording()
+                    controller.toggleRecording()
+                }
             }
             .buttonStyle(.borderedProminent)
             .tint(.orange)
@@ -346,7 +356,11 @@ struct VoiceFeedbackOverlay: View {
             .controlSize(.small)
 
             Button("Retry") {
-                controller.toggleRecording()
+                controller.dismissBanner()
+                if !controller.phase.isRecording && !controller.isStartingRecording {
+                    controller.cancelRecording()
+                    controller.toggleRecording()
+                }
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)

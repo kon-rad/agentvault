@@ -22,6 +22,12 @@ public struct RecordedAudioCapture: Sendable {
     public let wavURL: URL
     public let durationMs: Int
     public let sampleCount: Int
+
+    public init(wavURL: URL, durationMs: Int, sampleCount: Int) {
+        self.wavURL = wavURL
+        self.durationMs = durationMs
+        self.sampleCount = sampleCount
+    }
 }
 
 /// Captures 16 kHz mono Float PCM from the Mac microphone, computes live RMS levels for the HUD,
@@ -33,17 +39,7 @@ public final class VoiceAudioRecorder: @unchecked Sendable {
     private var isRecording = false
     private var startTime: Date?
 
-    // VAD state
-    private var autoStopEnabled: Bool = true
-    private var silenceTimeoutSeconds: Double = 1.4
-    private var speechDetectedAccumulated: Double = 0
-    private var hasDetectedSpeech: Bool = false
-    private var silenceStartedAt: Date?
-    private var didTriggerSilenceStop: Bool = false
-
-    private let speechRmsThreshold: Float = 0.025
-    private let silenceRmsThreshold: Float = 0.015
-    private let minSpeechSeconds: Double = 0.18
+    private var activity = VoiceActivityBuffer()
     private var lastLevelEmitTime: CFAbsoluteTime = 0
 
     public init() {}
@@ -82,12 +78,8 @@ public final class VoiceAudioRecorder: @unchecked Sendable {
             return
         }
         samples.removeAll(keepingCapacity: true)
-        self.autoStopEnabled = autoStopOnSilence
-        self.silenceTimeoutSeconds = min(max(silenceTimeoutSeconds, 0.5), 5.0)
-        self.speechDetectedAccumulated = 0
-        self.hasDetectedSpeech = false
-        self.silenceStartedAt = nil
-        self.didTriggerSilenceStop = false
+        self.activity = VoiceActivityBuffer(autoStop: autoStopOnSilence,
+                                            silenceTimeout: silenceTimeoutSeconds)
         self.startTime = Date()
         self.lastLevelEmitTime = 0
 
@@ -152,9 +144,8 @@ public final class VoiceAudioRecorder: @unchecked Sendable {
         let activeEngine = engine
         engine = nil
         isRecording = false
-        let captured = samples
+        let captured = activity.hasDetectedSpeech ? samples : []
         samples.removeAll(keepingCapacity: false)
-        let started = startTime
         startTime = nil
         lock.unlock()
 
@@ -167,8 +158,7 @@ public final class VoiceAudioRecorder: @unchecked Sendable {
             throw VoiceAudioRecorderError.noAudioCaptured
         }
 
-        let durationMs = started.map { Int(Date().timeIntervalSince($0) * 1000) }
-            ?? Int(Double(captured.count) / 16.0)
+        let durationMs = Int(Double(captured.count) / 16.0)
         let wavURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("agentvault-voice-\(UUID().uuidString).wav")
         try Self.writeWAV(samples: captured, sampleRate: 16_000, to: wavURL)
@@ -228,42 +218,25 @@ public final class VoiceAudioRecorder: @unchecked Sendable {
         let rms = sqrt(sumSq / Float(max(count, 1)))
         // Normalize RMS into [0, 1] with gentle boost for quiet speech
         let normalizedLevel = min(max(rms * 8.5, 0.0), 1.0)
-        let chunkDuration = Double(count) / 16_000.0
 
         var shouldEmitLevel = false
         var shouldAutoStop = false
+        var speechChunk: [Float] = []
         let nowCFA = CFAbsoluteTimeGetCurrent()
 
         lock.lock()
         if isRecording {
-            samples.append(contentsOf: chunk)
+            speechChunk = activity.append(chunk, rms: rms)
+            samples.append(contentsOf: speechChunk)
+            shouldAutoStop = activity.takeSilenceStop()
             if nowCFA - lastLevelEmitTime >= (1.0 / 30.0) {
                 lastLevelEmitTime = nowCFA
                 shouldEmitLevel = true
             }
-
-            if autoStopEnabled && !didTriggerSilenceStop {
-                if rms >= speechRmsThreshold {
-                    speechDetectedAccumulated += chunkDuration
-                    if speechDetectedAccumulated >= minSpeechSeconds {
-                        hasDetectedSpeech = true
-                    }
-                    silenceStartedAt = nil
-                } else if hasDetectedSpeech && rms < silenceRmsThreshold {
-                    if let silenceStart = silenceStartedAt {
-                        if Date().timeIntervalSince(silenceStart) >= silenceTimeoutSeconds {
-                            didTriggerSilenceStop = true
-                            shouldAutoStop = true
-                        }
-                    } else {
-                        silenceStartedAt = Date()
-                    }
-                }
-            }
         }
         lock.unlock()
 
-        onPCMChunk?(chunk, 16_000)
+        if !speechChunk.isEmpty { onPCMChunk?(speechChunk, 16_000) }
         if shouldEmitLevel {
             onLevel(normalizedLevel)
         }
