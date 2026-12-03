@@ -501,6 +501,35 @@ public final class VaultRemoteClient: Sendable {
         return response
     }
 
+    /// Fetches complete text only for selected events. Older companions use the paged transcript route.
+    public func fetchEventTexts(sessionKey: String, sequences: [Int],
+                                cacheInto database: VaultDatabase? = nil) async throws -> [EventRecord] {
+        guard !sequences.isEmpty else { return [] }
+        precondition(sequences.count <= 24)
+        let encodedKey = sessionKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? sessionKey
+        let query = sequences.map(String.init).joined(separator: ",")
+        let events: [EventRecord]
+        do {
+            let (data, _) = try await performRequest(method: "GET",
+                pathAndQuery: "/v1/sessions/\(encodedKey)/event-texts?seqs=\(query)")
+            events = try JSONDecoder().decode([EventRecord].self, from: data)
+        } catch ClientError.serverError(404, _) {
+            let all = try await fetchAllSessionEvents(sessionKey: sessionKey, cacheInto: database)
+            return all.filter { sequences.contains($0.seq) }
+        }
+        if let database, !events.isEmpty {
+            try await database.dbPool.write { db in
+                for event in events {
+                    try db.execute(sql: """
+                        UPDATE events SET text = ?, timeline_text_length = LENGTH(?)
+                        WHERE session_key = ? AND seq = ? AND active = 1
+                        """, arguments: [event.text, event.text, sessionKey, event.seq])
+                }
+            }
+        }
+        return events
+    }
+
     public func fetchAllSessionEvents(sessionKey: String, cacheInto database: VaultDatabase? = nil) async throws -> [EventRecord] {
         var events: [EventRecord] = []
         while true {

@@ -54,6 +54,9 @@ struct VisionTimelineControls: View {
                 Toggle("Subagents", isOn: $timeline.includeSubagents)
                     .onChange(of: timeline.includeSubagents) { _, _ in reload() }
                 Spacer()
+                if let status = timeline.textViewStatus {
+                    Text(status).font(.caption2).foregroundStyle(.secondary)
+                }
                 Text("\(timeline.visibleSnapshot.sessions.count) sessions · \(timeline.visibleSnapshot.totalEvents) events")
                     .font(.caption.monospacedDigit())
             }

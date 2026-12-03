@@ -205,7 +205,7 @@ struct ImmersiveVaultView: View {
             VisionTimelineControls(timeline: state.timeline, reload: {
                 state.reloadTimeline()
             }, textChanged: {
-                Task { await state.timeline.refreshTextPanels(db: state.db) }
+                state.refreshTimelineText()
             })
             .frame(width: 1320)
         }

@@ -46,7 +46,7 @@ public final class TimelineStore: Sendable {
         guard !sequences.isEmpty else { return [:] }
         return try db.dbPool.read { db in
             let placeholders = Array(repeating: "?", count: sequences.count).joined(separator: ",")
-            let sql = "SELECT seq, text FROM events WHERE active = 1 AND session_key = ? AND seq IN (\(placeholders))"
+            let sql = "SELECT seq, text FROM events WHERE active = 1 AND session_key = ? AND seq IN (\(placeholders)) AND LENGTH(COALESCE(text, '')) >= COALESCE(timeline_text_length, LENGTH(COALESCE(text, '')))"
             var arguments: [any DatabaseValueConvertible] = [sessionKey]
             arguments.append(contentsOf: sequences)
             let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments))

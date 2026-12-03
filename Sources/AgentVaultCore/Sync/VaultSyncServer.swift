@@ -355,6 +355,20 @@ public final class VaultSyncServer: @unchecked Sendable {
         case ("POST", "/v1/voice-interactions"):
             return handleVoiceInteraction(req)
         default:
+            // Return complete text for a bounded set of event sequences in one session.
+            if req.method == "GET",
+               req.path.hasPrefix("/v1/sessions/"),
+               req.path.hasSuffix("/event-texts") {
+                let start = req.path.index(req.path.startIndex, offsetBy: "/v1/sessions/".count)
+                let end = req.path.index(req.path.endIndex, offsetBy: -"/event-texts".count)
+                let rawKey = String(req.path[start..<end])
+                let sessionKey = rawKey.removingPercentEncoding ?? rawKey
+                let sequences = (req.query["seqs"] ?? "").split(separator: ",").compactMap { Int($0) }
+                guard !sequences.isEmpty, sequences.count <= 24 else {
+                    return .error(400, "Provide 1 to 24 event sequences")
+                }
+                return handleEventTexts(sessionKey: sessionKey, sequences: sequences)
+            }
             // Match GET /v1/sessions/<key>/events
             if req.method == "GET",
                req.path.hasPrefix("/v1/sessions/"),
@@ -637,6 +651,23 @@ public final class VaultSyncServer: @unchecked Sendable {
                 ],
                 body: compressed
             )
+        } catch {
+            return .error(500, error.localizedDescription)
+        }
+    }
+
+    private func handleEventTexts(sessionKey: String, sequences: [Int]) -> HTTPResponse {
+        do {
+            let events: [EventRecord] = try db.dbPool.read { sql in
+                let placeholders = Array(repeating: "?", count: sequences.count).joined(separator: ",")
+                var arguments: [any DatabaseValueConvertible] = [sessionKey]
+                arguments.append(contentsOf: sequences)
+                return try EventRecord.fetchAll(sql, sql: """
+                    SELECT * FROM events WHERE session_key = ? AND active = 1
+                    AND seq IN (\(placeholders)) ORDER BY seq ASC
+                    """, arguments: StatementArguments(arguments))
+            }
+            return .json(events)
         } catch {
             return .error(500, error.localizedDescription)
         }

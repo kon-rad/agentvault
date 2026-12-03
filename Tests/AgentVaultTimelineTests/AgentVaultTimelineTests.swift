@@ -86,6 +86,11 @@ final class AgentVaultTimelineTests: XCTestCase {
         let fullText = try store.fetchEventTexts(sessionKey: "sess-1", sequences: [3, 999])
         XCTAssertEqual(fullText[3], String(repeating: "swift test\n", count: 100))
         XCTAssertNil(fullText[999])
+        try db.dbPool.write { sql in
+            try sql.execute(sql: "UPDATE events SET timeline_text_length = 5000 WHERE session_key = ? AND seq = 3",
+                            arguments: ["sess-1"])
+        }
+        XCTAssertNil(try store.fetchEventTexts(sessionKey: "sess-1", sequences: [3])[3])
     }
 
     @MainActor

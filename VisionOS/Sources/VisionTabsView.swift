@@ -239,7 +239,7 @@ struct VisionTimelineTab: View {
                     .disabled(state.isSyncing || state.endpoint == nil)
                 }
                 VisionTimelineControls(timeline: state.timeline, reload: { reload() },
-                                       textChanged: { Task { await state.timeline.refreshTextPanels(db: state.db) } })
+                                       textChanged: { state.refreshTimelineText() })
                 if let error = state.timelineRemoteError {
                     Text(error).font(.caption).foregroundStyle(.orange)
                 }

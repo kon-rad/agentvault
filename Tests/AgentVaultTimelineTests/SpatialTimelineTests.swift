@@ -102,7 +102,8 @@ final class SpatialTimelineTests: XCTestCase {
         XCTAssertEqual(spatial.sparkline, try desktop.fetchDensitySparkline(start: spatial.playback.windowStart, end: spatial.playback.windowEnd))
         spatial.textViewEnabled = true
         await spatial.refreshTextPanels(db: replica)
-        XCTAssertEqual(spatial.textPanels.count, 4)
+        XCTAssertEqual(spatial.textPanels.count, 2)
+        XCTAssertEqual(spatial.textViewStatus, "2 full-text events unavailable offline")
         XCTAssertTrue(spatial.textPanels.contains { $0.text == "Done" })
         spatial.textViewEnabled = false
         await spatial.refreshTextPanels(db: replica)
