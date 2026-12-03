@@ -305,10 +305,19 @@ struct VoiceFeedbackOverlay: View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
-            Text(error)
-                .font(.caption.weight(.medium))
-                .lineLimit(3)
-                .frame(maxWidth: 380, alignment: .leading)
+            VStack(alignment: .leading, spacing: 6) {
+                if !controller.lastSubmittedTranscript.isEmpty {
+                    Text("Heard: \(controller.lastSubmittedTranscript)")
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .lineLimit(3)
+                }
+                Text(error)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+            }
+            .frame(maxWidth: 380, alignment: .leading)
 
             Button("Settings") {
                 controller.dismissBanner()
