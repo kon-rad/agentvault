@@ -3,71 +3,38 @@ import SwiftUI
 import RealityKit
 import simd
 
-/// One owner for system input. Never interprets unrelated skeletal pinches or button taps.
+/// Only archive collision proxies match the navigation recognizers; controls never do.
+public struct ArchiveNavigationTarget: Component, Sendable { public init() {} }
+
 @MainActor
 public final class NativeSpatialInteractionController: ObservableObject {
+    public enum GestureKind: Hashable { case drag, magnify, rotate }
     @Published public private(set) var isManipulating = false
+    @Published public private(set) var resetRevision = 0
     public let root = Entity()
     private let policy = SpatialScenePosePolicy()
     private var lastPose = SpatialScenePose()
     private var taps = SpatialTapSequence()
-    private var subscriptions: [EventSubscription] = []
-    private let grabRail: ModelEntity
+    private var activeGestures: Set<GestureKind> = []
 
     public init() {
         root.name = "NativeArchiveManipulationRoot"
         let material = UnlitMaterial(color: .init(red: 0.32, green: 0.72, blue: 0.94, alpha: 0.8))
-        grabRail = ModelEntity(mesh: .generateBox(width: 1.0, height: 0.018, depth: 0.025, cornerRadius: 0.009), materials: [material])
-        grabRail.name = "ArchiveGrabRail"
-        grabRail.position = [0, -0.17, 0.08]
-        grabRail.components.set(CollisionComponent(shapes: [.generateBox(width: 1.05, height: 0.09, depth: 0.09)]))
-        grabRail.components.set(InputTargetComponent(allowedInputTypes: .all))
-        grabRail.components.set(HoverEffectComponent())
-        root.addChild(grabRail)
+        let rail = ModelEntity(mesh: .generateBox(width: 1.0, height: 0.018, depth: 0.025, cornerRadius: 0.009), materials: [material])
+        rail.name = "ArchiveGrabRail"
+        rail.position = [0, -0.17, 0.08]
+        rail.components.set(CollisionComponent(shapes: [.generateBox(width: 1.05, height: 0.09, depth: 0.09)]))
+        rail.components.set(InputTargetComponent(allowedInputTypes: .all))
+        rail.components.set(HoverEffectComponent())
+        root.addChild(rail)
     }
 
-    public func install(in content: RealityViewContent) {
-        subscriptions.forEach { $0.cancel() }
-        subscriptions.removeAll()
-        if #available(visionOS 26.0, *) {
-            let grabShape = ShapeResource.generateBox(width: 1.05, height: 0.09, depth: 0.09)
-                .offsetBy(translation: grabRail.position)
-            ManipulationComponent.configureEntity(root, collisionShapes: [grabShape])
-            var manipulation = root.components[ManipulationComponent.self] ?? ManipulationComponent()
-            manipulation.releaseBehavior = .stay
-            manipulation.dynamics.inertia = .zero
-            // A single hand pans without rolling text. Both hands rotate and scale.
-            manipulation.dynamics.primaryRotationBehavior = .none
-            manipulation.dynamics.secondaryRotationBehavior = .unconstrained
-            manipulation.dynamics.translationBehavior = .unconstrained
-            manipulation.dynamics.scalingBehavior = .unconstrained
-            root.components.set(manipulation)
-            root.components.set(InputTargetComponent(allowedInputTypes: .all))
-            subscriptions.append(content.subscribe(to: ManipulationEvents.WillBegin.self, on: root) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.root.stopAllAnimations(recursive: false)
-                    self?.isManipulating = true
-                }
-            })
-            subscriptions.append(content.subscribe(to: ManipulationEvents.DidUpdateTransform.self, on: root) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.constrainCurrentPose() }
-            })
-            subscriptions.append(content.subscribe(to: ManipulationEvents.WillEnd.self, on: root) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.constrainCurrentPose()
-                    self?.isManipulating = false
-                }
-            })
-        }
-        registerTargets(in: root)
-    }
+    public func install(in content: RealityViewContent) { registerTargets(in: root) }
 
-    /// Re-register after geometry refreshes replace their collision proxy entities.
     public func registerTargets(in entity: Entity) {
-        if #available(visionOS 26.0, *), entity !== root,
-           entity.components[InputTargetComponent.self] != nil,
+        if entity.components[InputTargetComponent.self] != nil,
            entity.components[CollisionComponent.self] != nil {
-            entity.components.set(ManipulationComponent.HitTarget(redirectedEntity: root))
+            entity.components.set(ArchiveNavigationTarget())
         }
         for child in entity.children { registerTargets(in: child) }
     }
@@ -81,13 +48,31 @@ public final class NativeSpatialInteractionController: ObservableObject {
         return false
     }
 
+    public func begin(_ kind: GestureKind) {
+        guard activeGestures.insert(kind).inserted else { return }
+        root.stopAllAnimations(recursive: false)
+        isManipulating = true
+        #if DEBUG
+        print("Archive gesture began: \(kind)")
+        #endif
+    }
+
+    public func end(_ kind: GestureKind) {
+        guard activeGestures.remove(kind) != nil else { return }
+        isManipulating = !activeGestures.isEmpty
+        #if DEBUG
+        print("Archive gesture ended: \(kind)")
+        #endif
+    }
+
     public func shouldFocus(target: String, point: SIMD3<Float>) -> Bool {
         taps.isDoubleTap(target: target, point: point, timestamp: ProcessInfo.processInfo.systemUptime)
     }
 
     public func reset() {
+        resetRevision += 1
+        stop()
         setPose(.init(), animated: true)
-        isManipulating = false
     }
 
     public func focus(on localPoint: SIMD3<Float>) {
@@ -110,74 +95,76 @@ public final class NativeSpatialInteractionController: ObservableObject {
     }
 
     public func stop() {
-        subscriptions.forEach { $0.cancel() }
-        subscriptions.removeAll()
+        activeGestures.removeAll()
         isManipulating = false
-    }
-
-    private func constrainCurrentPose() {
-        // Assign only at a boundary. Rewriting every system frame adds jitter and fights its pivot.
-        let proposed = currentPose
-        let safe = policy.constrained(proposed, fallback: lastPose)
-        lastPose = safe
-        let positionValid = proposed.position.x.isFinite && proposed.position.y.isFinite && proposed.position.z.isFinite
-        let orientationValid = proposed.orientation.vector.x.isFinite && proposed.orientation.vector.y.isFinite &&
-            proposed.orientation.vector.z.isFinite && proposed.orientation.vector.w.isFinite &&
-            simd_length_squared(proposed.orientation.vector).isFinite && simd_length_squared(proposed.orientation.vector) > 1e-8
-        if !positionValid || !orientationValid || simd_distance(proposed.position, safe.position) > 0.0001 ||
-            abs(proposed.scale - safe.scale) > 0.0001 || !proposed.scale.isFinite {
-            root.transform = Transform(scale: .init(repeating: safe.scale), rotation: safe.orientation, translation: safe.position)
-        }
     }
 }
 
-/// Older visionOS and Simulator retain targeted system recognizers, never a global hand detector.
-public struct TargetedArchiveGestureFallback: ViewModifier {
+/// Standard system recognizers, scoped to archive targets, with cumulative gesture baselines.
+/// Each component updates independently so simultaneous pan/zoom/rotate cannot overwrite one another.
+public struct TargetedArchiveGestures: ViewModifier {
     @ObservedObject var controller: NativeSpatialInteractionController
     @State private var dragStart: SpatialScenePose?
     @State private var scaleStart: Float?
     @State private var rotationStart: simd_quatf?
+    @GestureState private var dragging = false
+    @GestureState private var magnifying = false
+    @GestureState private var rotating = false
 
     public init(controller: NativeSpatialInteractionController) { self.controller = controller }
 
-    @ViewBuilder public func body(content: Content) -> some View {
-        if #available(visionOS 26.0, *) {
-            content
-        } else {
-            content
-                .simultaneousGesture(DragGesture(minimumDistance: 3).targetedToAnyEntity()
-                    .onChanged { value in
-                        guard controller.owns(value.entity), let parent = controller.root.parent else { return }
-                        if dragStart == nil { dragStart = controller.currentPose }
-                        guard var pose = dragStart else { return }
-                        let delta = value.convert(value.translation3D, from: .local, to: parent)
-                        pose.position += delta
-                        pose.scale = controller.currentPose.scale
-                        pose.orientation = controller.currentPose.orientation
-                        controller.setPose(pose)
-                    }
-                    .onEnded { _ in dragStart = nil })
-                .simultaneousGesture(MagnifyGesture().targetedToAnyEntity()
-                    .onChanged { value in
-                        guard controller.owns(value.entity) else { return }
-                        if scaleStart == nil { scaleStart = controller.currentPose.scale }
-                        var pose = controller.currentPose
-                        pose.scale = (scaleStart ?? pose.scale) * Float(value.magnification)
-                        controller.setPose(pose)
-                    }
-                    .onEnded { _ in scaleStart = nil })
-                .simultaneousGesture(RotateGesture3D().targetedToAnyEntity()
-                    .onChanged { value in
-                        guard controller.owns(value.entity) else { return }
-                        if rotationStart == nil { rotationStart = controller.currentPose.orientation }
-                        let rotation = value.rotation
-                        let axis = SIMD3<Float>(Float(rotation.axis.x), Float(rotation.axis.y), Float(rotation.axis.z))
-                        var pose = controller.currentPose
-                        pose.orientation = simd_quatf(angle: Float(rotation.angle.radians), axis: axis) * (rotationStart ?? pose.orientation)
-                        controller.setPose(pose)
-                    }
-                    .onEnded { _ in rotationStart = nil })
-        }
+    public func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(DragGesture(minimumDistance: 3)
+                .targetedToEntity(where: .has(ArchiveNavigationTarget.self))
+                .updating($dragging) { _, active, _ in active = true }
+                .onChanged { value in
+                    guard controller.owns(value.entity), let parent = controller.root.parent else { return }
+                    controller.begin(.drag)
+                    if dragStart == nil { dragStart = controller.currentPose }
+                    guard var pose = dragStart else { return }
+                    pose.position += value.convert(value.translation3D, from: .local, to: parent)
+                    pose.scale = controller.currentPose.scale
+                    pose.orientation = controller.currentPose.orientation
+                    controller.setPose(pose)
+                }
+                .onEnded { _ in dragStart = nil; controller.end(.drag) })
+            .simultaneousGesture(MagnifyGesture()
+                .targetedToEntity(where: .has(ArchiveNavigationTarget.self))
+                .updating($magnifying) { _, active, _ in active = true }
+                .onChanged { value in
+                    guard controller.owns(value.entity) else { return }
+                    controller.begin(.magnify)
+                    if scaleStart == nil { scaleStart = controller.currentPose.scale }
+                    var pose = controller.currentPose
+                    pose.scale = (scaleStart ?? pose.scale) * Float(value.magnification)
+                    controller.setPose(pose)
+                }
+                .onEnded { _ in scaleStart = nil; controller.end(.magnify) })
+            .simultaneousGesture(RotateGesture3D()
+                .targetedToEntity(where: .has(ArchiveNavigationTarget.self))
+                .updating($rotating) { _, active, _ in active = true }
+                .onChanged { value in
+                    guard controller.owns(value.entity) else { return }
+                    controller.begin(.rotate)
+                    if rotationStart == nil { rotationStart = controller.currentPose.orientation }
+                    let rotation = value.rotation
+                    // SwiftUI and RealityKit use opposite X/Z rotation axes (Apple sample).
+                    let axis = SIMD3<Float>(-Float(rotation.axis.x), Float(rotation.axis.y), -Float(rotation.axis.z))
+                    let worldDelta = simd_quatf(angle: Float(rotation.angle.radians), axis: axis)
+                    let parentRotation = controller.root.parent?.orientation(relativeTo: nil) ?? simd_quatf(angle: 0, axis: [0, 1, 0])
+                    let localDelta = parentRotation.inverse * worldDelta * parentRotation
+                    var pose = controller.currentPose
+                    pose.orientation = localDelta * (rotationStart ?? pose.orientation)
+                    controller.setPose(pose)
+                }
+                .onEnded { _ in rotationStart = nil; controller.end(.rotate) })
+            .onChange(of: dragging) { _, active in if !active { dragStart = nil; controller.end(.drag) } }
+            .onChange(of: magnifying) { _, active in if !active { scaleStart = nil; controller.end(.magnify) } }
+            .onChange(of: rotating) { _, active in if !active { rotationStart = nil; controller.end(.rotate) } }
+            .onChange(of: controller.resetRevision) { _, _ in
+                dragStart = nil; scaleStart = nil; rotationStart = nil
+            }
     }
 }
 #endif

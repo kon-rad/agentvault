@@ -46,8 +46,8 @@ struct ImmersiveVaultView: View {
                 spatialInspectorCard
             }
         }
-        .gesture(SpatialTapGesture().targetedToAnyEntity().onEnded { handleSpatialTap($0) })
-        .modifier(TargetedArchiveGestureFallback(controller: interaction))
+        .gesture(SpatialTapGesture().targetedToEntity(where: .has(ArchiveNavigationTarget.self)).onEnded { handleSpatialTap($0) })
+        .modifier(TargetedArchiveGestures(controller: interaction))
         .onChange(of: interaction.isManipulating) { _, active in
             if !active && pendingGeometryUpdate { updateTimelineGeometry() }
         }

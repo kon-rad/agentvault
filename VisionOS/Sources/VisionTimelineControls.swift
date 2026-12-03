@@ -152,8 +152,8 @@ struct VisionTimelinePreview: View {
             interaction.install(in: content)
             updateGeometry()
         }
-        .gesture(SpatialTapGesture().targetedToAnyEntity().onEnded { select($0) })
-        .modifier(TargetedArchiveGestureFallback(controller: interaction))
+        .gesture(SpatialTapGesture().targetedToEntity(where: .has(ArchiveNavigationTarget.self)).onEnded { select($0) })
+        .modifier(TargetedArchiveGestures(controller: interaction))
         .overlay(alignment: .bottom) {
             Text(interaction.isManipulating ? "Moving archive" : "Pinch & drag: move · Two hands: zoom & rotate · Double pinch: focus")
                 .font(.caption2).padding(6).background(.regularMaterial, in: Capsule())
