@@ -18,8 +18,12 @@ public struct VaultTimelinePage: Codable, Sendable {
                        SUBSTR(text, 1, ?) AS text, tool_name, call_id, is_error,
                        on_active_branch, active, redactions, native_type,
                        COALESCE(timeline_text_length, LENGTH(text), 0) AS full_text_length
-                FROM events WHERE ts >= ? AND ts <= ? AND id > ?
-                ORDER BY id LIMIT ?
+                FROM events WHERE id IN (
+                    SELECT id FROM events INDEXED BY events_ts_session
+                    WHERE ts >= ? AND ts <= ? AND id > ?
+                    ORDER BY id LIMIT ?
+                )
+                ORDER BY id
                 """, arguments: [VaultThinSnapshotBuilder.maxPreviewChars, start, end, afterID, pageSize + 1])
             let page = Array(rows.prefix(pageSize))
             var lengths: [String: Int] = [:]
