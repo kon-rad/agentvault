@@ -188,6 +188,31 @@ final class VoiceControllerTests: XCTestCase {
     }
 }
 
+private actor ControlledPauseClock {
+    private var pending: [UUID: CheckedContinuation<Void, Error>] = [:]
+    private(set) var requested = 0
+    var hasReplacementPause: Bool { requested == 2 && pending.count == 1 }
+
+    func sleep() async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { continuation in
+                requested += 1
+                pending[id] = continuation
+            }
+        } onCancel: {
+            Task { await self.cancel(id) }
+        }
+    }
+    private func cancel(_ id: UUID) { pending.removeValue(forKey: id)?.resume(throwing: CancellationError()) }
+    func fire() {
+        let callbacks = Array(pending.values)
+        pending.removeAll()
+        for callback in callbacks { callback.resume() }
+    }
+}
+
 private actor PreviewSpeechStream: SpeechStream {
     nonisolated let results: AsyncThrowingStream<SpeechResult, Error>
     nonisolated let output: AsyncThrowingStream<SpeechResult, Error>.Continuation
@@ -205,37 +230,48 @@ private actor PreviewSpeechStream: SpeechStream {
 }
 
 extension VoiceControllerTests {
+    private func waitUntilAsync(_ predicate: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !(await predicate()) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let satisfied = await predicate()
+        XCTAssertTrue(satisfied)
+    }
+
     func testLiveWordsAppearBeforeModelAndPauseSendsExactlyOnce() async throws {
         let state = AppState(database: try .inMemory(), automaticallySync: false)
         let mic = TestMicrophone()
         let stream = PreviewSpeechStream()
+        let clock = ControlledPauseClock()
         var sent: [String] = []
         let controller = VoiceController(appState: state, recorder: mic, microphonePermission: { true },
-            pauseTimeout: .milliseconds(180), streamFactory: { _, _ in stream },
+            pauseTimeout: .milliseconds(180), pauseSleep: { _ in try await clock.sleep() },
+            streamFactory: { _, _ in stream },
             transcribe: { _, _, _ in XCTFail("Recognized words should not require batch STT"); return self.transcript() },
             translate: { text, _, _ in
                 sent.append(text)
                 return VoiceLLMTranslationResult(response: .init(commands: [.navigateTab(tab: .timeline)], summary: "Timeline"), rawJSON: "{}", latencyMs: 0)
             })
-        defer { controller.cancelRecording() }
+        defer { controller.cancelRecording(); Task { await clock.fire() } }
         controller.toggleRecording()
         try await waitUntil { mic.starts == 1 }
-        // Silence without recognized words cannot send a command.
         mic.onSilence?()
-        try await Task.sleep(for: .milliseconds(200))
+        await clock.fire()
         XCTAssertTrue(sent.isEmpty)
         for value in [Float(0.001), 0.002, 0.003] { mic.onPCM?([value], 16_000) }
-        try await Task.sleep(for: .milliseconds(20))
+        try await waitUntilAsync { await stream.received.count == 3 }
         let received = await stream.received
         XCTAssertEqual(received, [0.001, 0.002, 0.003])
         stream.words("show")
         try await waitUntil { controller.liveTranscript == "show" }
+        try await waitUntilAsync { await clock.requested == 1 }
         XCTAssertTrue(sent.isEmpty)
-        try await Task.sleep(for: .milliseconds(110))
         stream.words("show the timeline")
         try await waitUntil { controller.liveTranscript == "show the timeline" }
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertTrue(sent.isEmpty, "New words must extend the pause deadline")
+        try await waitUntilAsync { await clock.hasReplacementPause }
+        XCTAssertTrue(sent.isEmpty, "New words replace the pending pause, without sending")
+        await clock.fire()
         try await waitUntil { mic.starts == 2 }
         XCTAssertEqual(sent, ["show the timeline"])
         XCTAssertEqual(controller.lastSubmittedTranscript, "show the timeline")
@@ -269,16 +305,20 @@ extension VoiceControllerTests {
         let state = AppState(database: try .inMemory(), automaticallySync: false)
         let mic = TestMicrophone()
         let stream = PreviewSpeechStream()
+        let clock = ControlledPauseClock()
         var sent = 0
         let controller = VoiceController(appState: state, recorder: mic, microphonePermission: { true },
-            pauseTimeout: .milliseconds(80), streamFactory: { _, _ in stream },
+            pauseSleep: { _ in try await clock.sleep() }, streamFactory: { _, _ in stream },
             translate: { _, _, _ in sent += 1; throw VoiceLLMError.emptyContent })
+        defer { controller.cancelRecording(); Task { await clock.fire() } }
         controller.toggleRecording()
         try await waitUntil { mic.starts == 1 }
         stream.words("search")
         try await waitUntil { controller.liveTranscript == "search" }
+        try await waitUntilAsync { await clock.requested == 1 }
         controller.cancelRecording()
-        try await Task.sleep(for: .milliseconds(130))
+        await clock.fire()
+        await Task.yield()
         XCTAssertEqual(sent, 0)
         XCTAssertEqual(controller.phase, .idle)
     }

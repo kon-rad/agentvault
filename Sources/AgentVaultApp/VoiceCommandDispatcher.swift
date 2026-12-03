@@ -298,6 +298,7 @@ final class VoiceController: ObservableObject {
     private var transcriptPauseTask: Task<Void, Never>?
     private let streamFactory: (VoiceConfig, SpeechContextProfile) async -> (any SpeechStream)?
     private let pauseTimeout: Duration?
+    private let pauseSleep: @Sendable (Duration) async throws -> Void
     @Published var recentInteractions: [VoiceInteractionRecord] = []
 
     private let recorder: any VoiceCaptureDevice
@@ -332,6 +333,7 @@ final class VoiceController: ObservableObject {
          microphonePermission: @escaping () async -> Bool = { await VoiceAudioRecorder.requestMicrophonePermission() },
          liveStreamEnabled: Bool = true,
          pauseTimeout: Duration? = nil,
+         pauseSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
          streamFactory: @escaping (VoiceConfig, SpeechContextProfile) async -> (any SpeechStream)? = {
              await VoiceSTTBridge.startLiveStreamIfSupported(config: $0, profile: $1)
          },
@@ -346,6 +348,7 @@ final class VoiceController: ObservableObject {
         self.liveStreamEnabled = liveStreamEnabled
         self.streamFactory = streamFactory
         self.pauseTimeout = pauseTimeout
+        self.pauseSleep = pauseSleep
         self.transcribe = transcribe
         self.translate = translate
         self.appState = appState
@@ -545,8 +548,12 @@ final class VoiceController: ObservableObject {
         guard isVoiceEnabled, !isPushToTalkActive else { return }
         transcriptPauseTask?.cancel()
         let delay = pauseTimeout ?? .seconds(appState?.vaultConfig.voice.silenceTimeoutSeconds ?? 1.4)
+        let sleep = pauseSleep
         transcriptPauseTask = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
+            do {
+                try await sleep(delay)
+                try Task.checkCancellation()
+            } catch { return }
             guard let self, self.generation == turn, self.isVoiceEnabled,
                   self.phase.isRecording, !self.liveTranscript.isEmpty else { return }
             self.recognitionStatus = "Pause detected · sending command…"
