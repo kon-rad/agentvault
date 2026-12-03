@@ -67,7 +67,8 @@ swift test
 # 2. Run initial ingest across all local harnesses
 swift run av sync
 
-# 3. Inspect vault status and embedding coverage
+# 3. Finish indexing any remaining transcript history, then inspect the vault
+swift run av embed
 swift run av status
 
 # 4. Launch the native macOS app
@@ -179,7 +180,13 @@ embedding:
   api_key: "sk-..."
 ```
 
-When switching models, run `swift run av embed --model <new-model>` to backfill vectors for the new model.
+### Indexing new sessions and existing history
+
+The app's sync and `swift run av sync` ingest sessions from all supported harnesses, then process one page of up to 500 pending user and assistant events on active branches. Run `swift run av embed` to drain the remaining pages using the configured provider. Both operations write to the same SQLite index used by semantic search and Embedding Space. Opening the map reads indexed passages. It does not start an embedding backfill.
+
+An event can produce several passages. If cleaning leaves no eligible prose, the indexer records the skip and advances to the next event. A page of skipped events can therefore add zero dots while still advancing the backlog. If you interrupt the command or the provider fails, rerun the same command to resume from saved progress. Large histories can take multiple pages and incur charges with a metered remote provider.
+
+Interactive runs show cumulative event and chunk counts after each page. For scripts, `swift run av embed --json` returns `complete` (whether the backlog was exhausted), `offline` (provider failure), `events_examined`, `pages`, `embedded` (new chunks), and `skipped_junk` (events skipped by cleaning). Counts cover this run. When switching models, run `swift run av embed --model <new-model>` against a provider that serves that model.
 
 ### Machine Display Names & External Source Adapters (`config.yaml`)
 
@@ -223,9 +230,9 @@ Edit `~/Library/Application Support/AgentVault/prices.json` to customize per-mil
 Every command supports `--json` (`"schema": "av/1"`), wrapping transcript prose in `untrusted_text` so downstream agents treat retrieved logs as data, never executable instructions.
 
 ```bash
-swift run av sync [--rebuild] [--no-embed] [--local-only] # Incremental ingest + embed new eligible turns
-swift run av embed [--model <name>] [--rebuild]           # Backfill or re-embed prose chunks
-swift run av status                             # Sources per harness, issues, DB size, coverage
+swift run av sync [--rebuild] [--no-embed] [--local-only] # Incremental ingest and one embedding page
+swift run av embed [--model <name>] [--json]    # Resume backfill across all harnesses
+swift run av status                             # Session, event, embedded chunk and issue totals
 swift run av q "database migration strategy"    # Hybrid (RRF) search (default)
 swift run av q "SQLITE_BUSY" --exact            # Exact FTS5 search for symbols/errors/paths
 swift run av q "how did we design auth" --semantic

@@ -106,7 +106,7 @@ final class AppState: ObservableObject {
         self.syncEngine = SyncEngine(
             db: database,
             externalSources: loadedConfig.externalSources,
-            embedder: embedder
+            embedder: LocalEmbeddingClient.forIndexing(config: loadedConfig.embeddingConfig)
         )
         self.searchEngine = HybridSearchEngine(db: database, embedder: embedder)
         self.syncServer = VaultSyncServer(db: database, embedder: embedder)
@@ -355,7 +355,7 @@ final class AppState: ObservableObject {
         self.syncEngine = SyncEngine(
             db: db,
             externalSources: newConfig.externalSources,
-            embedder: embedder
+            embedder: LocalEmbeddingClient.forIndexing(config: newConfig.embeddingConfig)
         )
         self.searchEngine = HybridSearchEngine(db: db, embedder: embedder)
         self.analyticsEngine = AnalyticsEngine(db: db, prices: prices, config: newConfig)
