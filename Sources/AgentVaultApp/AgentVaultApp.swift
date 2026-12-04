@@ -1,3 +1,4 @@
+import AgentVaultTerminalUI
 import SwiftUI
 import AppKit
 import AgentVaultCore
@@ -11,6 +12,7 @@ enum AppTab: String, CaseIterable, Identifiable {
     case list = "Sessions"
     case chat = "Transcripts"
     case search = "Search"
+    case terminals = "Terminals"
     case settings = "Settings"
 
     var id: String { rawValue }
@@ -23,6 +25,7 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .list: return "list.bullet.rectangle"
         case .chat: return "doc.text.magnifyingglass"
         case .search: return "magnifyingglass"
+        case .terminals: return "terminal"
         case .settings: return "gearshape"
         }
     }
@@ -122,6 +125,7 @@ final class AppState: ObservableObject {
             case "sessions", "list": selectedTab = .list
             case "transcripts", "chat": selectedTab = .chat
             case "search": selectedTab = .search
+            case "terminals": selectedTab = .terminals
             case "settings": selectedTab = .settings
             default: break
             }
@@ -438,7 +442,7 @@ struct AgentVaultApp: App {
 
                     Spacer()
 
-                    if state.selectedTab != .embeddingSpace && state.selectedTab != .timeline {
+                    if state.selectedTab != .embeddingSpace && state.selectedTab != .timeline && state.selectedTab != .terminals {
                         Picker("Harness", selection: $state.harnessFilter) {
                             Text("All Harnesses").tag("all")
                             ForEach(state.availableHarnesses, id: \.self) { h in
@@ -487,6 +491,8 @@ struct AgentVaultApp: App {
                         ChatView(state: state)
                     case .search:
                         SearchView(state: state)
+                    case .terminals:
+                        TerminalPickerView()
                     case .settings:
                         SettingsView(state: state)
                     }
@@ -510,6 +516,11 @@ struct AgentVaultApp: App {
             .frame(minWidth: 1100, minHeight: 720)
         }
         .defaultSize(width: 1320, height: 860)
+
+        WindowGroup("Terminal", id: "live-terminal", for: TerminalWindowKey.self) { $key in
+            if let key { LiveTerminalWindow(key: key).id(key) }
+        }
+        .defaultSize(width: 900, height: 600)
 
         MenuBarExtra("AgentVault", systemImage: "cube.transparent") {
             AgentVaultMenuBarContent(state: state)

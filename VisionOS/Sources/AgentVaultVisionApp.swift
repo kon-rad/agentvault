@@ -1,3 +1,4 @@
+import AgentVaultTerminalUI
 import SwiftUI
 import RealityKit
 import AgentVaultTimeline
@@ -29,6 +30,14 @@ struct AgentVaultVisionApp: App {
         }
         .defaultSize(width: 560, height: 900)
         .windowResizability(.contentMinSize)
+
+        WindowGroup("Terminal", id: "live-terminal", for: TerminalWindowKey.self) { $key in
+            if let key { LiveTerminalWindow(key: key).id(key) }
+        }
+        .defaultSize(width: 900, height: 600)
+
+        WindowGroup("Terminals", id: "terminal-picker") { TerminalPickerView() }
+            .defaultSize(width: 620, height: 540)
 
         ImmersiveSpace(id: "spatial-vault") {
             ImmersiveVaultView(state: state)

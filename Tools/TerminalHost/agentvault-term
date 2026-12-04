@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Attach from a terminal emulator using the private TerminalHost socket."""
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import sys
+import termios
+import tty
+import uuid
+
+from common import DEFAULT_DIR, MAX_FRAME, encoded
+
+
+class RequestError(Exception):
+    def __init__(self, reply):
+        super().__init__(reply["message"])
+        self.code = reply["error"]
+
+
+class Client:
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(25)
+        self.sock.connect(str(path))
+        self.reader = self.sock.makefile("rb")
+
+    def call(self, op, **fields):
+        self.sock.sendall(json.dumps(dict(op=op, **fields)).encode() + b"\n")
+        raw = self.reader.readline(MAX_FRAME + 1)
+        if not raw.endswith(b"\n") or len(raw) > MAX_FRAME:
+            raise OSError("Host disconnected or returned an invalid frame.")
+        reply = json.loads(raw)
+        if not reply["ok"]:
+            raise RequestError(reply)
+        return reply
+
+
+def dimensions():
+    cols, rows = os.get_terminal_size(0)
+    return dict(rows=max(1, min(100, rows)), cols=max(1, min(240, cols)))
+
+
+ALT_ON = b"\x1b[?1049h"
+ALT_OFF = b"\x1b[?1049l"
+RESET = b"\x1bc"
+
+
+def show(client, frame, checkpoint=False):
+    data = base64.b64decode(frame["data"])
+    if not checkpoint and any(token in data for token in (ALT_ON, ALT_OFF, RESET)):
+        data = base64.b64decode(client.call("snapshot")["data"])
+        checkpoint = True
+    if checkpoint:
+        # Remain inside our own outer alternate screen. A child RIS or
+        # DECRST 1049 must never clear the attaching shell's primary screen.
+        data = data.rsplit(ALT_ON, 1)[-1].replace(ALT_OFF, b"").replace(RESET, b"")
+        data = b"\x1b[0m\x1b[?6l\x1b[r\x1b[4l\x1b[20l\x1b[2J\x1b[H" + data.replace(b"\x1b[3J", b"")
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
+def bridge(client, session):
+    frame = client.call("attach", session_id=session["id"], generation=session["generation"], label="Ghostty")
+    lease = None
+    previous = None
+    settings = termios.tcgetattr(0)
+    def stop(signum, frame):
+        raise SystemExit(128 + signum)
+    saved = {sig: signal.signal(sig, stop) for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGQUIT)}
+    try:
+        tty.setraw(0)
+        # Own the outer alternate screen while connected.
+        sys.stdout.buffer.write(b"\x1b[?1049h")
+        show(client, frame, checkpoint=True)
+        if session["status"] == "running":
+            lease = client.call("take_control")["lease"]
+        while True:
+            try:
+                if lease:
+                    grid = dimensions()
+                    if grid != previous:
+                        client.call("resize", lease=lease, **grid)
+                        previous = grid
+                frame = client.call("read")
+                show(client, frame, checkpoint=frame["reset"])
+                if frame["session"]["status"] != "running":
+                    return frame["session"]["exit_code"] or 0
+                if not frame["controls"]:
+                    lease = None
+                if select.select([0], [], [], .03)[0]:
+                    data = os.read(0, 8192)
+                    if not data or data == b"\x1d":
+                        return 0
+                    if data == b"\x1e":
+                        lease = client.call("take_control")["lease"]
+                        previous = None
+                    elif lease:
+                        client.call("input", lease=lease, data=encoded(data))
+            except RequestError as e:
+                if e.code != "stale_lease":
+                    raise
+                lease = None
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, settings)
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+        sys.stdout.buffer.write(b"\x1b[?6l\x1b[r\x1b[4l\x1b[20l\x1b[?7h\x1b[?2004l\x1b[?1004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b[?25h\x1b[0m\x1b[?1049l")
+        sys.stdout.buffer.flush()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Ctrl-] detaches. Ctrl-^ takes control.")
+    parser.add_argument("--state-dir", type=Path, default=DEFAULT_DIR)
+    sub = parser.add_subparsers(dest="verb", required=True)
+    new = sub.add_parser("new")
+    new.add_argument("--agent")
+    sub.add_parser("list")
+    sub.add_parser("catalog")
+    sub.add_parser("attach").add_argument("id")
+    args = parser.parse_args()
+    c = Client(args.state_dir / "host.sock")
+    try:
+        c.call("hello", version=1)
+        if args.verb in ("catalog", "list"):
+            print(json.dumps(c.call(args.verb), indent=2))
+            return 0
+        if not os.isatty(0) or not os.isatty(1):
+            parser.error("Interactive input and output TTYs are required.")
+        if args.verb == "new":
+            fields = dimensions()
+            if args.agent:
+                cat = c.call("catalog")
+                fields.update({k: cat[k] for k in ("host_id", "vault_id", "revision")})
+                fields["agent"] = args.agent
+            else:
+                fields["cwd"] = os.getcwd()
+            session = c.call("new", request_id=str(uuid.uuid4()), **fields)["session"]
+        else:
+            session = next((s for s in c.call("list")["sessions"] if s["id"] == args.id), None)
+            if not session:
+                parser.error("Unknown session ID.")
+        return bridge(c, session)
+    finally:
+        c.reader.close()
+        c.sock.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, RequestError) as exc:
+        sys.exit(str(exc))

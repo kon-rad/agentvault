@@ -11,6 +11,7 @@ public enum VisionTab: String, CaseIterable, Identifiable {
     case sessions = "Sessions"
     case transcripts = "Transcripts"
     case search = "Search"
+    case terminals = "Terminals"
     case settings = "Settings"
 
     public var id: String { rawValue }
@@ -23,6 +24,7 @@ public enum VisionTab: String, CaseIterable, Identifiable {
         case .sessions: return "list.bullet.rectangle"
         case .transcripts: return "doc.text.magnifyingglass"
         case .search: return "magnifyingglass"
+        case .terminals: return "terminal"
         case .settings: return "gearshape"
         }
     }

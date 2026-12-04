@@ -54,6 +54,8 @@ targets:
         product: AgentVaultCore
       - package: AgentVault
         product: AgentVaultTimeline
+      - package: AgentVault
+        product: AgentVaultTerminalUI
       - package: ArgoSpeech
         product: ArgoSpeech
 
