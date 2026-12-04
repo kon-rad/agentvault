@@ -55,8 +55,8 @@ struct ImmersiveVaultView: View {
                     let height = column.visualBounds(relativeTo: column).extents.y
                     column.position = [anchor.x - 0.35 + columnOffset.x,
                                        TimelineRealityScene.ribbonHeightMeters - height * 0.5 + columnOffset.y,
-                                       anchor.z - 0.22 + columnOffset.z]
-                    column.orientation = simd_quatf(angle: .pi / 3, axis: [0, 1, 0])
+                                       max(anchor.z + 0.75, 0.35) + columnOffset.z]
+                    column.orientation = simd_quatf(angle: .pi / 12, axis: [0, 1, 0])
                 } else {
                     column.isEnabled = false
                 }

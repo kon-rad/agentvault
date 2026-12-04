@@ -42,9 +42,13 @@ struct VisionSessionTextColumn: View {
                     .buttonStyle(.bordered)
             }
             HStack(spacing: 12) {
-                Label("Drag to move", systemImage: "hand.draw")
+                Label("Grab and drag", systemImage: "hand.point.up.left.fill")
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(.blue.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(.blue, lineWidth: 2))
                     .contentShape(Rectangle())
+                    .hoverEffect(.highlight)
                     .gesture(DragGesture(minimumDistance: 2)
                         .onChanged { value in
                             let dx = value.translation.width - previousDrag.width
@@ -53,6 +57,14 @@ struct VisionSessionTextColumn: View {
                             previousDrag = value.translation
                         }
                         .onEnded { _ in previousDrag = .zero })
+                Button("Move left", systemImage: "arrow.left") { onMove(-0.12, 0, 0) }
+                    .labelStyle(.iconOnly)
+                Button("Move right", systemImage: "arrow.right") { onMove(0.12, 0, 0) }
+                    .labelStyle(.iconOnly)
+                Button("Move up", systemImage: "arrow.up") { onMove(0, 0.12, 0) }
+                    .labelStyle(.iconOnly)
+                Button("Move down", systemImage: "arrow.down") { onMove(0, -0.12, 0) }
+                    .labelStyle(.iconOnly)
                 Button("Nearer", systemImage: "plus.magnifyingglass") { onMove(0, 0, 0.12) }
                     .labelStyle(.iconOnly)
                 Button("Farther", systemImage: "minus.magnifyingglass") { onMove(0, 0, -0.12) }
