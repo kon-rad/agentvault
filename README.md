@@ -24,9 +24,9 @@ AgentVault ingests transcripts from **Claude Code**, **Codex**, **Hermes**, **pi
 
 ## Explore a repository on Mac
 
-Open **Code → Add Repository** and choose a local folder or paste a public GitHub repository URL. Use the repository selector to switch trees and **Refresh** to index changes. Drag to orbit, Shift-drag to pan, and scroll or pinch to zoom. Double-click a folder to expand it. **Find Path** opens nested entries directly.
+Open **Code → Add Repository** and choose a local folder or paste a public GitHub repository URL. Use the repository selector to switch trees and **Refresh** to index changes. Drag to orbit, Shift-drag to pan, and scroll or pinch to zoom. All folders start expanded. Double-click a folder to collapse or reopen it. **Find Path** opens nested entries directly.
 
-Each directory forms a vertical trunk with spiraling stems. Blue plates name files and amber plates name folders. A 60-line file fills one US Letter-shaped page. Longer files extend downward at the same width. Select a plate or page to read the path, edit date and file contents.
+Every directory has a vertical trunk. Its children attach at evenly spaced heights and spiral outward on horizontal stems. Crowded branches can reach farther out. Blue file plates, amber folder plates, and the small translucent pages beneath filenames turn with the tree. A 60-line file has the proportions of a US Letter page. Select a plate or page to see the exact line count, path, edit date and contents.
 
 The Mac stores a metadata snapshot. Local files open from the working folder and GitHub previews open at the indexed commit. GitHub indexing uses the Mac's Git executable and needs a network connection. Text previews show up to 256 KiB and line counts cover text files up to 8 MiB. Code snapshots stay outside transcript search and sync.
 

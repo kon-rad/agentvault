@@ -3,8 +3,7 @@ import AppKit
 import SwiftUI
 import simd
 
-/// Screen-facing plates sit on a world-space tree. The orthographic camera preserves their
-/// proportions and keeps names readable when looking at the back of a branch.
+/// File pages, folder labels and stems share a single orthographic camera.
 struct RepositorySceneView: View {
     let snapshot: RepositorySnapshot
     let rootName: String
@@ -62,86 +61,117 @@ private struct TreeCanvas: NSViewRepresentable {
     }
 }
 
-struct RepositoryTreeLayout {
-    typealias Point = SIMD3<Double>
-    struct Plate {
-        var entry: RepositoryEntry
-        var center: Point
-        var width: Double
-        var pageHeight: Double
-    }
-    struct Segment { var start: Point; var end: Point }
-    var plates: [Plate] = []
-    var lines: [Segment] = []
-    static let pageWidth = 68.0
-    static let labelHeight = 20.0
-    // Sixty physical lines fill one US Letter page. Keep width fixed across the tree.
-    static func pageHeight(_ count: Int?) -> Double {
-        guard let count else { return 0 }
-        return pageWidth * 11 / 8.5 * Double(count) / 60
+/// Camera-space Z grows toward the viewer. The origin is a pixel position in the canvas,
+/// independent of its width so opening the inspector doesn't move the scene.
+struct RepositoryProjection {
+    let horizontal: SIMD3<Double>
+    let vertical: SIMD3<Double>
+    let towardViewer: SIMD3<Double>
+    let scale: Double
+    let origin: CGPoint
+
+    init(yaw: Double, pitch: Double, scale: Double = 1, origin: CGPoint = .zero) {
+        let sy = sin(yaw), cy = cos(yaw), sp = sin(pitch), cp = cos(pitch)
+        horizontal = SIMD3(cy, 0, -sy)
+        vertical = SIMD3(sy * sp, cp, cy * sp)
+        towardViewer = SIMD3(sy * cp, -sp, cy * cp)
+        self.scale = scale
+        self.origin = origin
     }
 
-    init(children: [String: [RepositoryEntry]], expanded: Set<String>, labelWidth: (String) -> Double) {
-        // A depth-first stack avoids overflowing the call stack on long paths. Accumulating
-        // vertical extents in reverse traversal puts each sibling in its own reading band.
-        var preorder = [String]()
-        var stack = [""]
-        while let path = stack.popLast() {
-            preorder.append(path)
-            for entry in children[path] ?? [] where entry.kind == .folder && expanded.contains(entry.path) {
-                stack.append(entry.path)
-            }
-        }
-        var heights = [String: Double]()
-        func band(_ e: RepositoryEntry) -> Double {
-            if e.kind == .folder { return max(48, heights[e.path] ?? 0) }
-            return 40 + Self.pageHeight(e.lineCount)
-        }
-        for path in preorder.reversed() {
-            heights[path] = max(24, (children[path] ?? []).reduce(0) { $0 + band($1) })
-        }
-        var pending = [(path: "", axis: Point.zero, baseAngle: 0.0)]
-        while let directory = pending.popLast() {
-            let axis = directory.axis
-            let items = children[directory.path] ?? []
-            let extent = heights[directory.path] ?? 24
-            let top = directory.path.isEmpty ? axis.y + 20 : axis.y - extent / 2
-            var y = top
-            lines.append(Segment(start: Point(axis.x, directory.path.isEmpty ? axis.y : top, axis.z),
-                                 end: Point(axis.x, top + extent, axis.z)))
-            for (i, entry) in items.enumerated() {
-                let folder = entry.kind == .folder
-                let height = band(entry)
-                let joint = Point(axis.x, y + (folder ? height / 2 : 14), axis.z)
-                let angle = directory.baseAngle + Double(i) * .pi / 7
-                let direction = Point(cos(angle), 0, sin(angle))
-                let width = labelWidth(entry.name) + (folder ? 16 : 0)
-                let center = joint + direction * (90 + width / 2)
-                plates.append(Plate(entry: entry, center: center, width: width,
-                                    pageHeight: folder ? 0 : Self.pageHeight(entry.lineCount)))
-                let tip = folder ? center + direction * (width / 2 + 55) : center
-                lines.append(Segment(start: joint, end: tip))
-                if folder {
-                    if expanded.contains(entry.path) {
-                        pending.append((entry.path, tip, angle + .pi / 24))
-                    } else {
-                        lines.append(Segment(start: tip - Point(0, 8, 0), end: tip + Point(0, 8, 0)))
+    /// Pick a repeatable first view from a bounded sample. Score clutter in world units
+    /// before fit scales the canvas; very narrow projected names are hard to read.
+    static func overview(_ plates: [RepositoryTreeLayout.Plate]) -> (yaw: Double, pitch: Double) {
+        let fallback = (yaw: 0.1, pitch: 0.28)
+        guard !plates.isEmpty else { return fallback }
+        let count = min(72, plates.count)
+        let sample = (0..<count).map { plates[$0 * plates.count / count] }
+        var best = fallback
+        var bestCost = Double.infinity
+        for step in 0..<9 {
+            let yaw = fallback.yaw + Double(step) * .pi / 9
+            for pitch in [0.24, 0.48, 0.72] {
+                let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
+                var cost = Double(count) * (1.5 * max(0, 0.72 - abs(cos(yaw))) + 0.02 * pitch)
+                var boxes = [CGRect]()
+                for plate in sample {
+                    let fraction = abs(simd_dot(plate.direction, camera.horizontal))
+                    let narrow = max(0, 0.7 - fraction)
+                    cost += 3 * narrow * narrow
+                    let face = camera.face(center: plate.center, right: plate.direction, width: plate.width,
+                                           height: RepositoryTreeLayout.labelHeight)
+                    let box = face.bounds.insetBy(dx: -3, dy: -3)
+                    for other in boxes where box.intersects(other) {
+                        let overlap = box.intersection(other)
+                        cost += 2 * overlap.width * overlap.height / min(box.width * box.height, other.width * other.height)
                     }
+                    boxes.append(box)
                 }
-                y += height
+                if cost < bestCost {
+                    best = (yaw, pitch)
+                    bestCost = cost
+                }
             }
         }
+        return best
+    }
+
+    func position(_ p: SIMD3<Double>) -> CGPoint {
+        CGPoint(x: origin.x + scale * simd_dot(p, horizontal),
+                y: origin.y + scale * simd_dot(p, vertical))
+    }
+
+    func face(center: SIMD3<Double>, right: SIMD3<Double>, width: Double, height: Double) -> RepositoryProjectedFace {
+        let point = position(center)
+        let transform = CGAffineTransform(a: scale * simd_dot(right, horizontal), b: scale * simd_dot(right, vertical),
+                                          c: 0, d: scale * vertical.y, tx: point.x, ty: point.y)
+        return RepositoryProjectedFace(rect: CGRect(x: -width / 2, y: -height / 2, width: width, height: height),
+                                       transform: transform)
+    }
+}
+
+struct RepositoryProjectedFace {
+    let rect: CGRect
+    let transform: CGAffineTransform
+    var bounds: CGRect { rect.applying(transform) }
+
+    func contains(_ point: CGPoint) -> Bool {
+        // An edge-on face has zero projected area and cannot own a surface pick.
+        guard abs(transform.a * transform.d) > 1e-12, bounds.contains(point) else { return false }
+        return rect.contains(point.applying(transform.inverted()))
     }
 }
 
 private final class RepositoryCanvas: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    private enum SurfaceKind {
+        case root, fileName, folderName, page, unavailable
+    }
+
+    private struct Surface {
+        let path: String?
+        let title: String?
+        let kind: SurfaceKind
+        let center: SIMD3<Double>
+        let right: SIMD3<Double>
+        let width: Double
+        let height: Double
+    }
+
+    private enum Drawing {
+        case wire(CGPoint, CGPoint)
+        case surface(Int, RepositoryProjectedFace)
+    }
+
     private var rootName = ""
     private var children = [String: [RepositoryEntry]]()
-    private var expanded = Set<String>()
+    private var folderPaths = Set<String>()
+    private var collapsed = Set<String>()
     private var selected: String?
     private var layoutTree = RepositoryTreeLayout(children: [:], expanded: [], labelWidth: { _ in 80 })
+    private var surfaces = [Surface]()
     private var onSelect: ((String) -> Void)?
     private var latestCommand: UUID?
     private var snapshotDate: Date?
@@ -149,19 +179,18 @@ private final class RepositoryCanvas: NSView {
     private var scale = 1.0
     private var yaw = 0.1
     private var pitch = 0.28
-    private var pan = CGPoint.zero
-    private var hits: [(CGRect, String)] = []
+    private var origin = CGPoint.zero
+    private var hits: [(face: RepositoryProjectedFace, path: String?)] = []
     private var down = CGPoint.zero
     private var lastDrag = CGPoint.zero
     private var didDrag = false
     private var pendingFit = true
-    private var initialFraming = true
 
     private static let nameFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
-    private static let fileColor = NSColor(srgbRed: 0.19, green: 0.31, blue: 0.45, alpha: 1)
-    private static let folderColor = NSColor(srgbRed: 0.45, green: 0.29, blue: 0.13, alpha: 1)
-    private static let wireColor = NSColor(srgbRed: 0.43, green: 0.49, blue: 0.57, alpha: 0.85)
-    private static let paper = NSColor(srgbRed: 0.74, green: 0.82, blue: 0.88, alpha: 1)
+    private static let fileColor = NSColor(srgbRed: 0.24, green: 0.40, blue: 0.57, alpha: 0.83)
+    private static let folderColor = NSColor(srgbRed: 0.53, green: 0.33, blue: 0.14, alpha: 0.86)
+    private static let wireColor = NSColor(srgbRed: 0.43, green: 0.49, blue: 0.57, alpha: 0.70)
+    private static let paper = NSColor(srgbRed: 0.74, green: 0.82, blue: 0.88, alpha: 0.64)
 
     func update(_ snapshot: RepositorySnapshot, rootName: String, selected: String?, onSelect: @escaping (String) -> Void) {
         self.onSelect = onSelect
@@ -174,14 +203,16 @@ private final class RepositoryCanvas: NSView {
             for key in Array(children.keys) {
                 children[key]?.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
             }
+            folderPaths = Set(snapshot.entries.lazy.filter { $0.kind == .folder }.map(\.path))
             if switched {
-                expanded = snapshot.entries.count <= 120
-                    ? Set(snapshot.entries.filter { $0.kind == .folder }.map(\.path)) : []
+                collapsed.removeAll()
                 self.selected = nil
                 pendingFit = true
-                initialFraming = true
+            } else {
+                collapsed.formIntersection(folderPaths)
             }
             rebuild()
+            if switched { (yaw, pitch) = RepositoryProjection.overview(layoutTree.plates) }
         }
         if self.selected != selected {
             self.selected = selected
@@ -190,11 +221,31 @@ private final class RepositoryCanvas: NSView {
         }
     }
 
+    private static func labelWidth(_ name: String) -> Double {
+        max(54, (name as NSString).size(withAttributes: [.font: nameFont]).width + 16)
+    }
+
     private func rebuild() {
-        layoutTree = RepositoryTreeLayout(children: children, expanded: expanded) { name in
-            max(54, (name as NSString).size(withAttributes: [.font: Self.nameFont]).width + 16)
+        layoutTree = RepositoryTreeLayout(children: children, expanded: folderPaths.subtracting(collapsed),
+                                          labelWidth: Self.labelWidth)
+        let height = RepositoryTreeLayout.labelHeight
+        surfaces = [Surface(path: nil, title: rootName, kind: .root, center: SIMD3(0, -height / 2, 0),
+                            right: SIMD3(1, 0, 0), width: Self.labelWidth(rootName), height: height)]
+        surfaces.reserveCapacity(layoutTree.plates.count * 2 + 1)
+        for plate in layoutTree.plates {
+            let entry = plate.entry
+            let folder = entry.kind == .folder
+            let title = folder ? (collapsed.contains(entry.path) ? "▸ " : "▾ ") + entry.name : entry.name
+            surfaces.append(Surface(path: entry.path, title: title, kind: folder ? .folderName : .fileName,
+                                    center: plate.center, right: plate.direction, width: plate.width, height: height))
+            if !folder {
+                let paperHeight = max(1.2, plate.pageHeight)
+                surfaces.append(Surface(path: entry.path, title: nil, kind: entry.lineCount == nil ? .unavailable : .page,
+                                        center: plate.center + SIMD3(0, (height + paperHeight) / 2, 0),
+                                        right: plate.direction, width: RepositoryTreeLayout.pageWidth, height: paperHeight))
+            }
         }
-        hits = []
+        hits.removeAll(keepingCapacity: true)
         needsDisplay = true
     }
 
@@ -202,12 +253,14 @@ private final class RepositoryCanvas: NSView {
         var parent = (path as NSString).deletingLastPathComponent
         var changed = false
         while !parent.isEmpty {
-            changed = expanded.insert(parent).inserted || changed
+            if collapsed.remove(parent) != nil { changed = true }
             parent = (parent as NSString).deletingLastPathComponent
         }
         if changed { rebuild() }
         if let plate = layoutTree.plates.first(where: { $0.entry.path == path }) {
-            center(on: project(plate.center), scale: max(0.9, scale))
+            pendingFit = false
+            let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
+            center(on: camera.position(plate.center), scale: max(0.9, scale))
         }
     }
 
@@ -217,142 +270,115 @@ private final class RepositoryCanvas: NSView {
         latestCommand = command.id
         if initial { return }
         switch command.action {
-        case .fit: initialFraming = false; pendingFit = true; needsDisplay = true
+        case .fit: pendingFit = true; needsDisplay = true
         case .smaller: zoom(0.72, at: CGPoint(x: bounds.midX, y: bounds.midY))
         case .larger: zoom(1.4, at: CGPoint(x: bounds.midX, y: bounds.midY))
         }
     }
 
-    private func project(_ p: SIMD3<Double>) -> CGPoint {
-        let depth = p.x * sin(yaw) + p.z * cos(yaw)
-        return CGPoint(x: p.x * cos(yaw) - p.z * sin(yaw), y: p.y * cos(pitch) + depth * sin(pitch))
-    }
-    private func screen(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: p.x * scale + pan.x + bounds.midX, y: p.y * scale + pan.y + bounds.midY)
-    }
     private func center(on p: CGPoint, scale newScale: Double) {
         scale = newScale
-        pan = CGPoint(x: -p.x * scale, y: -p.y * scale)
+        origin = CGPoint(x: bounds.midX - p.x * scale, y: bounds.midY - p.y * scale)
         needsDisplay = true
     }
+
     private func zoom(_ amount: Double, at cursor: CGPoint) {
         let newScale = min(24, max(1e-10, scale * amount))
         let ratio = newScale / scale
-        pan.x = (pan.x - cursor.x + bounds.midX) * ratio + cursor.x - bounds.midX
-        pan.y = (pan.y - cursor.y + bounds.midY) * ratio + cursor.y - bounds.midY
+        origin.x = (origin.x - cursor.x) * ratio + cursor.x
+        origin.y = (origin.y - cursor.y) * ratio + cursor.y
         scale = newScale
         needsDisplay = true
     }
+
     private func fit() {
-        var extent = CGRect(x: -60, y: -15, width: 120, height: 30)
-        for plate in layoutTree.plates {
-            let p = project(plate.center)
-            extent = extent.union(CGRect(x: p.x - plate.width / 2, y: p.y - 10,
-                                         width: plate.width, height: 22 + plate.pageHeight))
+        let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
+        var extent = CGRect.null
+        for s in surfaces {
+            extent = extent.union(camera.face(center: s.center, right: s.right, width: s.width, height: s.height).bounds)
         }
         for line in layoutTree.lines {
-            for p in [line.start, line.end].map(project) {
+            for p in [camera.position(line.start), camera.position(line.end)] {
                 extent = extent.union(CGRect(x: p.x, y: p.y, width: 1, height: 1))
             }
         }
+        guard !extent.isNull else { return }
         center(on: CGPoint(x: extent.midX, y: extent.midY),
-               scale: min(1.6, max(1, bounds.width - 55) / extent.width, max(1, bounds.height - 85) / extent.height))
-    }
-    private func page(_ plate: RepositoryTreeLayout.Plate, below label: CGRect) -> CGRect {
-        let w = RepositoryTreeLayout.pageWidth * scale
-        return CGRect(x: label.midX - w / 2, y: label.maxY, width: w, height: max(1, plate.pageHeight * scale))
+               scale: min(1.6, max(1, bounds.width - 55) / max(1, extent.width),
+                          max(1, bounds.height - 85) / max(1, extent.height)))
     }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         NSColor(srgbRed: 0.075, green: 0.085, blue: 0.105, alpha: 1).setFill()
         dirtyRect.fill()
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         if pendingFit && bounds.width > 5 && bounds.height > 5 {
             pendingFit = false
             fit()
-            if initialFraming && scale < 0.45 {
-                // Open tall repositories at their first readable rows. Fit still frames every branch.
-                scale = 0.95
-                pan = CGPoint(x: 0, y: 48 - bounds.midY)
-            }
-            initialFraming = false
         }
-        let rods = NSBezierPath()
+        let camera = RepositoryProjection(yaw: yaw, pitch: pitch, scale: scale, origin: origin)
+        var visible: [(depth: Double, drawing: Drawing)] = []
         for line in layoutTree.lines {
-            rods.move(to: screen(project(line.start)))
-            rods.line(to: screen(project(line.end)))
+            let a = camera.position(line.start), b = camera.position(line.end)
+            let box = CGRect(x: min(a.x, b.x) - 1, y: min(a.y, b.y) - 1,
+                             width: abs(a.x - b.x) + 2, height: abs(a.y - b.y) + 2)
+            if bounds.intersects(box) {
+                visible.append((simd_dot((line.start + line.end) / 2, camera.towardViewer), .wire(a, b)))
+            }
         }
-        Self.wireColor.setStroke()
-        rods.lineWidth = 1
-        rods.stroke()
-
-        struct Visible {
-            let plate: RepositoryTreeLayout.Plate
-            let label: CGRect
-            let page: CGRect
-            let depth: Double
+        for (i, s) in surfaces.enumerated() {
+            let face = camera.face(center: s.center, right: s.right, width: s.width, height: s.height)
+            if face.bounds.intersects(bounds) {
+                visible.append((simd_dot(s.center, camera.towardViewer), .surface(i, face)))
+            }
         }
-        var visible = [Visible]()
-        for plate in layoutTree.plates {
-            let p = screen(project(plate.center))
-            let w = max(2, plate.width * scale), h = max(2, RepositoryTreeLayout.labelHeight * scale)
-            let label = CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h)
-            let sheet = page(plate, below: label)
-            guard label.intersects(bounds) || sheet.intersects(bounds) else { continue }
-            let point = plate.center
-            let depth = (point.x * sin(yaw) + point.z * cos(yaw)) * cos(pitch) - point.y * sin(pitch)
-            visible.append(Visible(plate: plate, label: label, page: sheet, depth: depth))
-        }
-        hits.removeAll(keepingCapacity: true)
+        // Blend transparent primitives in depth order. The same ordered faces drive picking.
         visible.sort { $0.depth < $1.depth }
+        hits.removeAll(keepingCapacity: true)
         for item in visible {
-            let e = item.plate.entry
-            if e.kind != .folder {
-                if e.lineCount != nil {
-                    Self.paper.setFill()
-                    item.page.fill()
-                } else {
-                    Self.wireColor.setStroke()
-                    NSBezierPath.strokeLine(from: CGPoint(x: item.page.minX, y: item.page.minY + 2),
-                                            to: CGPoint(x: item.page.maxX, y: item.page.minY + 2))
-                }
-                hits.append((item.page.insetBy(dx: -2, dy: -2), e.path))
+            switch item.drawing {
+            case let .wire(a, b):
+                ctx.setStrokeColor(Self.wireColor.cgColor)
+                ctx.setLineWidth(1)
+                ctx.move(to: a)
+                ctx.addLine(to: b)
+                ctx.strokePath()
+            case let .surface(i, face):
+                draw(surfaces[i], face: face, in: ctx)
+                hits.append((face, surfaces[i].path))
             }
         }
-        // Nameplates are annotations. A page in the foreground must not erase a folder name.
-        for item in visible {
-            let e = item.plate.entry
-            let color = e.kind == .folder ? Self.folderColor : Self.fileColor
-            color.setFill()
-            item.label.fill()
-            if e.path == selected {
-                NSColor.systemYellow.setStroke()
-                let border = NSBezierPath(rect: item.label.insetBy(dx: -1, dy: -1))
-                border.lineWidth = 2
-                border.stroke()
-            }
-            if scale >= 0.40 {
-                let title = e.kind == .folder ? (expanded.contains(e.path) ? "▾ " : "▸ ") + e.name : e.name
-                drawName(title, at: item.label, size: 12 * scale)
-            }
-            hits.append((item.label.insetBy(dx: -2, dy: -2), e.path))
-        }
-        let root = screen(project(.zero))
-        let rootFont = min(22, max(11, 14 * scale))
-        let rootWidth = (rootName as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: rootFont, weight: .medium)]).width + 16
-        let rootBox = CGRect(x: root.x - rootWidth / 2, y: root.y - rootFont - 9, width: rootWidth, height: rootFont + 9)
-        Self.folderColor.setFill()
-        rootBox.fill()
-        drawName(rootName, at: rootBox, size: rootFont)
     }
 
-    private func drawName(_ name: String, at rect: CGRect, size: CGFloat) {
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: size, weight: .medium), .foregroundColor: NSColor.white
-        ]
-        let text = name as NSString
-        let measured = text.size(withAttributes: attributes)
-        text.draw(at: CGPoint(x: rect.midX - measured.width / 2, y: rect.midY - measured.height / 2), withAttributes: attributes)
+    private func draw(_ surface: Surface, face: RepositoryProjectedFace, in ctx: CGContext) {
+        // A vertical radial plane projects to a parallelogram. Its letterforms and outline
+        // use the same affine map as its fill and hit area. Both sides carry readable type.
+        guard abs(face.transform.a * face.transform.d) > 1e-12 else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.concatenate(face.transform)
+        let fill: NSColor
+        switch surface.kind {
+        case .root, .folderName: fill = Self.folderColor
+        case .fileName: fill = Self.fileColor
+        case .page: fill = Self.paper
+        case .unavailable: fill = Self.wireColor
+        }
+        ctx.setFillColor(fill.cgColor)
+        ctx.fill(face.rect)
+        if surface.path != nil, surface.path == selected {
+            ctx.setStrokeColor(NSColor.systemYellow.cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.stroke(face.rect)
+        }
+        if scale >= 0.35, abs(face.transform.a) >= 0.18, let title = surface.title {
+            if face.transform.a < 0 { ctx.scaleBy(x: -1, y: 1) }
+            let attributes: [NSAttributedString.Key: Any] = [.font: Self.nameFont, .foregroundColor: NSColor.white]
+            let text = title as NSString
+            let size = text.size(withAttributes: attributes)
+            text.draw(at: CGPoint(x: -size.width / 2, y: -size.height / 2), withAttributes: attributes)
+        }
     }
 
     private func location(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
@@ -368,40 +394,36 @@ private final class RepositoryCanvas: NSView {
         didDrag = true
         let dx = p.x - lastDrag.x, dy = p.y - lastDrag.y
         if event.modifierFlags.contains(.shift) {
-            pan.x += dx
-            pan.y += dy
+            origin.x += dx
+            origin.y += dy
         } else {
-            // Orbit the selected plate, or the root when there is no selection.
-            let pivot = layoutTree.plates.first { $0.entry.path == selected }?.center ?? .zero
-            let before = project(pivot)
             yaw += dx * 0.008
             pitch = min(1.2, max(-1.2, pitch + dy * 0.006))
-            let after = project(pivot)
-            pan.x += (before.x - after.x) * scale
-            pan.y += (before.y - after.y) * scale
         }
         lastDrag = p
         needsDisplay = true
     }
+
     override func mouseUp(with event: NSEvent) {
         guard !didDrag else { return }
         let p = location(event)
-        guard let path = hits.last(where: { $0.0.contains(p) })?.1 else { return }
+        guard let path = hits.last(where: { $0.face.contains(p) })?.path else { return }
         selected = path
         onSelect?(path)
         if event.clickCount == 2, let plate = layoutTree.plates.first(where: { $0.entry.path == path }) {
             if plate.entry.kind == .folder {
-                if !expanded.insert(path).inserted { expanded.remove(path) }
+                if collapsed.contains(path) { collapsed.remove(path) } else { collapsed.insert(path) }
                 rebuild()
             }
             reveal(path)
         }
         needsDisplay = true
     }
+
     override func scrollWheel(with event: NSEvent) {
         if event.hasPreciseScrollingDeltas {
-            pan.x += event.scrollingDeltaX
-            pan.y += event.scrollingDeltaY
+            origin.x += event.scrollingDeltaX
+            origin.y += event.scrollingDeltaY
             needsDisplay = true
         } else {
             let delta: Double = min(1, max(-1, Double(event.scrollingDeltaY) * 0.08))
