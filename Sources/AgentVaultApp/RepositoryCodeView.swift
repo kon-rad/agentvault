@@ -21,7 +21,7 @@ struct RepositoryCodeView: View {
         VStack(spacing: 0) {
             HStack {
                 if !workspace.sources.isEmpty {
-                    Picker("Repository", selection: Binding(get: { workspace.selectedID }, set: workspace.select)) {
+                    Picker("Repository", selection: Binding(get: { workspace.selectedID }, set: { id in workspace.select(id) })) {
                         ForEach(workspace.sources, id: \.id) { source in
                             Text(source.name).tag(Optional(source.id))
                         }
