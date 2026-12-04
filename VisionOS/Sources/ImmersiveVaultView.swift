@@ -61,6 +61,7 @@ struct ImmersiveVaultView: View {
         }
         .onDisappear {
             transcriptOpenTask?.cancel()
+            timelineScene.cancelTextRendering()
             interaction.stop()
             playback.pause()
             state.isImmersiveOpen = false

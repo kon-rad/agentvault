@@ -39,6 +39,7 @@ public final class TimelineRealityScene {
     private var sessionBoxes: [String: [(position: SIMD3<Float>, width: Float)]] = [:]
     private var lastGeometryRevision: Int?
     private var lastTextRevision: Int?
+    private var textRenderTask: Task<Void, Never>?
     private var lastSelectionKey: String?
     private static let maxEventMarkers = 12_000
     private static let maxInteractiveRibbons = 512
@@ -76,6 +77,7 @@ public final class TimelineRealityScene {
         }
         lastGeometryRevision = geometryRevision
         lastTextRevision = nil
+        textRenderTask?.cancel()
         self.currentSnapshot = snapshot
         ribbonsEntity.children.removeAll()
         ribbonPositions.removeAll()
@@ -228,15 +230,24 @@ public final class TimelineRealityScene {
         }
     }
 
+    public func cancelTextRendering() {
+        textRenderTask?.cancel()
+        textRenderTask = nil
+        lastTextRevision = nil
+    }
+
     /// Renders a bounded set of complete-text planes perpendicular to the ribbons.
     public func updateTextPlanes(snapshot: TimelineSnapshot, panels: [TimelineTextPanel], revision: Int) {
         guard lastTextRevision != revision else { return }
         lastTextRevision = revision
+        textRenderTask?.cancel()
         textPlanesEntity.children.removeAll()
         guard !panels.isEmpty else { return }
         let span = max(Double(snapshot.windowEnd - snapshot.windowStart), 1.0)
         let width: Float = 0.54
         let font = UIFont.systemFont(ofSize: 0.022)
+        let textWidth = CGFloat(width - 0.04)
+        var textJobs: [(plane: Entity, content: String, y: Float, height: CGFloat)] = []
 
         let laneBySession = Dictionary(snapshot.sessions.map { ($0.key, $0.zPosition) },
                                        uniquingKeysWith: { first, _ in first })
@@ -245,11 +256,20 @@ public final class TimelineRealityScene {
             let x = Float(min(max(Double(panel.ts - snapshot.windowStart) / span, 0), 1))
                 * Self.worldWidthMeters - Self.worldWidthMeters * 0.5
             let content = "\(panel.category.label) #\(panel.seq)\(panel.toolName.map { " · \($0)" } ?? "")\n\(panel.text)"
-            let layout = (content as NSString).boundingRect(
-                with: CGSize(width: CGFloat(width - 0.04), height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [.font: font], context: nil)
-            let height = Float(max(layout.height + 0.08, 0.14))
+            var chunks: [(content: String, height: CGFloat)] = []
+            var remaining = content[...]
+            while !remaining.isEmpty {
+                let end = remaining.index(remaining.startIndex, offsetBy: 1_024, limitedBy: remaining.endIndex)
+                    ?? remaining.endIndex
+                let chunk = String(remaining[..<end])
+                remaining = remaining[end...]
+                let bounds = (chunk as NSString).boundingRect(
+                    with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: [.font: font], context: nil)
+                chunks.append((chunk, bounds.height + 0.015))
+            }
+            let height = Float(max(chunks.reduce(0) { $0 + $1.height } + 0.08, 0.14))
             let rgb = panel.category.rgb
             let borderColor = UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
             let plane = Entity()
@@ -276,14 +296,25 @@ public final class TimelineRealityScene {
                 plane.addChild(edge)
             }
 
-            let text = ModelEntity(
-                mesh: .generateText(content, extrusionDepth: 0.0001, font: font,
-                                    containerFrame: CGRect(x: 0, y: 0, width: CGFloat(width - 0.04), height: layout.height + 0.02),
-                                    alignment: .left, lineBreakMode: .byWordWrapping),
-                materials: [UnlitMaterial(color: .white)])
-            text.position = [0.02, -0.04, 0.004]
-            plane.addChild(text)
+            var y: Float = -0.04
+            for chunk in chunks {
+                textJobs.append((plane, chunk.content, y, chunk.height))
+                y -= Float(chunk.height)
+            }
             textPlanesEntity.addChild(plane)
+        }
+        textRenderTask = Task { @MainActor in
+            for job in textJobs {
+                guard !Task.isCancelled else { return }
+                let text = ModelEntity(
+                    mesh: .generateText(job.content, extrusionDepth: 0.0001, font: font,
+                                        containerFrame: CGRect(x: 0, y: 0, width: textWidth, height: job.height),
+                                        alignment: .left, lineBreakMode: .byWordWrapping),
+                    materials: [UnlitMaterial(color: .white)])
+                text.position = [0.02, job.y, 0.004]
+                job.plane.addChild(text)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
         }
     }
 

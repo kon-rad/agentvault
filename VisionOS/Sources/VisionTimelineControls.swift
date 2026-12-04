@@ -189,7 +189,10 @@ struct VisionTimelinePreview: View {
                 .font(.caption2).padding(6).background(.regularMaterial, in: Capsule())
                 .allowsHitTesting(false)
         }
-        .onDisappear { transcriptOpenTask?.cancel() }
+        .onDisappear {
+            transcriptOpenTask?.cancel()
+            scene.cancelTextRendering()
+        }
         .onChange(of: interaction.isManipulating) { _, active in
             if !active && pendingGeometryUpdate { updateGeometry() }
         }
