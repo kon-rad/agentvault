@@ -57,7 +57,6 @@ public enum GitHubRepository {
             if fields.count == 3, fields[1] == "blob", let size = Int(fields[2]) { sizes[String(fields[0])] = size }
         }
         var entries = [RepositoryEntry]()
-        var wanted = Set<String>()
         for record in tree.split(separator: 0) {
             guard let separator = record.firstIndex(of: 9),
                   let path = String(data: Data(record.suffix(from: separator + 1)), encoding: .utf8)
@@ -73,9 +72,7 @@ public enum GitHubRepository {
             case "160000": kind = .special; issue = "Submodule at \(oid.prefix(12))"
             default:
                 kind = .file
-                if let size = sizes[oid], size <= blobLimit {
-                    wanted.insert(oid)
-                } else {
+                if sizes[oid].map({ $0 > blobLimit }) ?? true {
                     issue = "Exceeds the 8 MiB indexing limit"
                 }
             }
@@ -83,6 +80,8 @@ public enum GitHubRepository {
                                            objectID: oid, issue: issue))
         }
 
+        entries = RepositorySourceFilter.includedEntries(entries)
+        let wanted = Set(entries.compactMap { $0.kind == .file && $0.issue == nil ? $0.objectID : nil })
         var counts = [String: Int]()
         var ids = [String]()
         var batchSize = 0

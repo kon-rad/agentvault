@@ -129,6 +129,7 @@ public enum RepositoryIndex {
             throw error
         }
         defer { closedir(listing) }
+        let parentName = String(prefix.split(separator: "/").last ?? "")
         while true {
             try Task.checkCancellation()
             errno = 0
@@ -146,9 +147,18 @@ public enum RepositoryIndex {
                 entries.append(RepositoryEntry(path: path, kind: .special, issue: osError().localizedDescription))
                 continue
             }
+            let type = info.st_mode & S_IFMT
+            let kind: RepositoryEntry.Kind
+            switch type {
+            case S_IFDIR: kind = .folder
+            case S_IFREG: kind = .file
+            case S_IFLNK: kind = .symlink
+            default: kind = .special
+            }
+            guard !RepositorySourceFilter.excludes(name: name, parent: parentName, kind: kind) else { continue }
             let date = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9)
-            switch info.st_mode & S_IFMT {
-            case S_IFDIR:
+            switch kind {
+            case .folder:
                 var issue: String?
                 if name == ".git" {
                     issue = "Git administrative directory"
@@ -156,13 +166,14 @@ public enum RepositoryIndex {
                     let child = openat(directory, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                     if child >= 0 {
                         defer { close(child) }
+                        if RepositorySourceFilter.generatedDirectory(child, name: name) { continue }
                         do { try enumerate(child, prefix: path, into: &entries) }
                         catch is CancellationError { throw CancellationError() }
                         catch { issue = error.localizedDescription }
                     } else { issue = osError().localizedDescription }
                 }
                 entries.append(RepositoryEntry(path: path, kind: .folder, modifiedAt: date, issue: issue))
-            case S_IFREG:
+            case .file:
                 var count: Int?
                 var issue: String?
                 if info.st_size > countByteLimit {
@@ -178,7 +189,7 @@ public enum RepositoryIndex {
                 entries.append(RepositoryEntry(path: path, kind: .file, byteCount: info.st_size,
                                                lineCount: count, modifiedAt: date, issue: issue))
             default:
-                entries.append(RepositoryEntry(path: path, kind: info.st_mode & S_IFMT == S_IFLNK ? .symlink : .special,
+                entries.append(RepositoryEntry(path: path, kind: kind,
                                                byteCount: info.st_size, modifiedAt: date))
             }
         }
@@ -267,7 +278,13 @@ public struct RepositoryIndexStore: Sendable {
 
     public func loadSources() throws -> [RepositorySource] { try load([RepositorySource].self, catalog) ?? [] }
     public func saveSources(_ sources: [RepositorySource]) throws { try save(sources, catalog) }
-    public func loadSnapshot(for id: UUID) throws -> RepositorySnapshot? { try load(RepositorySnapshot.self, snapshot(id)) }
+    public func loadSnapshot(for id: UUID) throws -> RepositorySnapshot? {
+        guard let cached = try load(RepositorySnapshot.self, snapshot(id)) else { return nil }
+        let visible = RepositorySourceFilter.includedEntries(cached.entries)
+        guard visible.count != cached.entries.count else { return cached }
+        return RepositorySnapshot(sourceID: cached.sourceID, revision: cached.revision,
+                                  indexedAt: cached.indexedAt, entries: visible)
+    }
     public func saveSnapshot(_ index: RepositorySnapshot) throws { try save(index, snapshot(index.sourceID)) }
     public func removeSnapshot(for id: UUID) throws {
         do { try FileManager.default.removeItem(at: snapshot(id)) }
