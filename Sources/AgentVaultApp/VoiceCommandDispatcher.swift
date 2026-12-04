@@ -234,6 +234,7 @@ enum VoiceCommandDispatcher {
         case .list: return "sessions"
         case .chat: return "transcripts"
         case .search: return "search"
+        case .terminals: return "terminals"
         case .settings: return "settings"
         }
     }

@@ -4,3 +4,4 @@
 *.xcodeproj
 *.xcworkspace
 DerivedData/
+__pycache__/

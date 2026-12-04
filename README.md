@@ -59,6 +59,8 @@ Ingesting all of those sessions into your own local SQLite database gives you:
 
 ## Requirements & Setup
 
+For interactive agent processes shared by Ghostty, macOS and Apple Vision Pro, see [Live terminals](docs/live-terminals.md).
+
 - **macOS 15+** (Apple Silicon recommended)
 - **Swift 6** / Xcode Command Line Tools (`xcode-select --install`)
 - **Optional for semantic search:** A local embedding server (**Ollama**, **MLX**, **LM Studio**, or `llama.cpp`) or any OpenAI-compatible remote `/v1/embeddings` provider. If offline, AgentVault automatically falls back to SQLite FTS5 exact search.

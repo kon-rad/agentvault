@@ -193,6 +193,8 @@ struct ImmersiveVaultView: View {
             .buttonStyle(.bordered)
             .help("Reset 3D room position")
 
+            Button("Terminals", systemImage: "terminal") { openWindow(id: "terminal-picker") }
+
             Button("Exit") {
                 Task {
                     await dismissImmersiveSpace()

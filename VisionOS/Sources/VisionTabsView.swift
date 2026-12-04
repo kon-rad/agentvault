@@ -1,3 +1,4 @@
+import AgentVaultTerminalUI
 import SwiftUI
 import Charts
 import AgentVaultCore
@@ -33,6 +34,10 @@ struct SpatialShellView: View {
             VisionSearchTab(state: state)
                 .tabItem { Label(VisionTab.search.rawValue, systemImage: VisionTab.search.systemImage) }
                 .tag(VisionTab.search)
+
+            TerminalPickerView(suggestedAddress: state.endpoint?.tailscaleHost ?? state.endpoint?.host ?? "")
+                .tabItem { Label("Terminals", systemImage: "terminal") }
+                .tag(VisionTab.terminals)
 
             VisionSettingsTab(state: state)
                 .tabItem { Label(VisionTab.settings.rawValue, systemImage: VisionTab.settings.systemImage) }
