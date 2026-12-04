@@ -11,9 +11,11 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import ssl
 import stat
+import subprocess
 import sys
 import time
 
@@ -115,6 +117,35 @@ def tail_address(address):
     return str(ip)
 
 
+def tailnet_listener(address, port):
+    # An address in CGNAT space alone does not identify the owner's Tailscale tunnel.
+    cli = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    ips = subprocess.check_output([cli, "ip"], text=True, timeout=5).splitlines()
+    require(address in ips, "address_not_assigned_by_tailscale")
+    interface = None
+    for line in subprocess.check_output(["/sbin/ifconfig"], text=True, timeout=5).splitlines():
+        if line and not line[0].isspace():
+            interface = line.split(":", 1)[0]
+        fields = line.split()
+        if len(fields) > 1 and fields[0] in {"inet", "inet6"} and fields[1].split("%")[0] == address:
+            break
+    else:
+        raise Denied("tailnet_interface_offline")
+    index = socket.if_nametoindex(interface)
+    ipv6 = ":" in address
+    listener = socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        # Darwin IP_BOUND_IF / IPV6_BOUND_IF are missing from Python's socket constants.
+        listener.setsockopt(socket.IPPROTO_IPV6 if ipv6 else socket.IPPROTO_IP, 125 if ipv6 else 25, index)
+        listener.bind((address, port))
+        listener.listen(64)
+        listener.setblocking(False)
+        return listener
+    except BaseException:
+        listener.close()
+        raise
+
+
 class Gateway:
     def __init__(self, root, host_socket):
         self.root = root
@@ -125,7 +156,7 @@ class Gateway:
         self.pending = {}
         self.active = {}
         self.attempts = Counter()
-        self.connections = 0
+        self.connections = set()
         self.window = time.monotonic()
 
     def save(self):
@@ -204,9 +235,9 @@ class Gateway:
     async def client(self, reader, writer):
         local = key = None
         task = asyncio.current_task()
-        self.connections += 1
+        self.connections.add(task)
         try:
-            require(self.connections <= 64, "busy")
+            require(len(self.connections) <= 64, "busy")
             key, op = await self.authenticate(reader, writer)
             self.active.setdefault(key, set()).add(task)
             if op == "connect":
@@ -242,7 +273,7 @@ class Gateway:
             if local:
                 local.close()
             writer.close()
-            self.connections -= 1
+            self.connections.discard(task)
 
     async def owner(self, reader, writer):
         try:
@@ -281,14 +312,19 @@ async def main(args):
     admin_path.unlink(missing_ok=True)
     owner = await asyncio.start_unix_server(service.owner, path=admin_path, limit=4096)
     try:
-        network = await asyncio.start_server(service.client, bind, args.port, ssl=tls,
+        listener = tailnet_listener(bind, args.port)
+        network = await asyncio.start_server(service.client, sock=listener, ssl=tls,
                                              ssl_handshake_timeout=5, limit=LIMIT)
         async with owner, network:
             # Stop serving if this exact local address disappears. Restart explicitly to select another.
-            while True:
-                await asyncio.sleep(2)
-                with socket.socket(network.sockets[0].family) as probe:
-                    probe.bind((bind, 0))
+            try:
+                while True:
+                    await asyncio.sleep(2)
+                    with socket.socket(network.sockets[0].family) as probe:
+                        probe.bind((bind, 0))
+            finally:
+                for task in service.connections.copy():
+                    task.cancel()
     finally:
         owner.close()
         admin_path.unlink(missing_ok=True)

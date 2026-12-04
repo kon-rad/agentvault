@@ -126,6 +126,60 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         denied, _, _ = await self.connect()
         self.assertFalse((await gw.read(denied))["ok"])
 
+    async def test_real_pty_bridge_and_disconnect_releases_control(self):
+        script = Path(__file__).resolve().parents[1] / "TerminalHost/host.py"
+        state = self.root / "local"
+        process = await asyncio.create_subprocess_exec(sys.executable, script, "--state-dir", state,
+                                                       "--shell", "/bin/cat")
+        self.service.host_socket = state / "host.sock"
+        async def request(reader, writer, op, **fields):
+            await gw.send(writer, dict(op=op, **fields))
+            reply = await asyncio.wait_for(gw.read(reader), 3)
+            self.assertTrue(reply["ok"], reply.get("error"))
+            return reply
+
+        local_writer = None
+        try:
+            async with asyncio.timeout(5):
+                while not self.service.host_socket.exists():
+                    self.assertIsNone(process.returncode)
+                    await asyncio.sleep(.01)
+            local, local_writer = await asyncio.open_unix_connection(self.service.host_socket)
+            self.writers.append(local_writer)
+            session = (await request(local, local_writer, "new", request_id="local-cat",
+                                     cwd=str(self.root)))["session"]
+            attach = dict(session_id=session["id"], generation=session["generation"], label="viewer")
+            await request(local, local_writer, "attach", **attach)
+            self.service.grants[self.device] = {"name": "remote", "grants": ["view", "control"]}
+            remote, writer, _ = await self.connect()
+            self.assertTrue((await gw.read(remote))["ok"])
+            await request(remote, writer, "attach", **attach)
+            lease = (await request(remote, writer, "take_control"))["lease"]
+            await request(remote, writer, "input", lease=lease, data="bWlycm9yZWQK")
+            output = bytearray()
+            async with asyncio.timeout(5):
+                while b"mirrored" not in output:
+                    update = await request(local, local_writer, "read")
+                    self.assertEqual(update["session"]["controller"], "remote")
+                    output.extend(base64.b64decode(update["data"]))
+                    await asyncio.sleep(.01)
+            self.service.admin({"op": "revoke", "device": self.device})
+            async with asyncio.timeout(2):
+                while (await request(local, local_writer, "read"))["session"]["controller"] is not None:
+                    await asyncio.sleep(.01)
+        finally:
+            if local_writer is not None:
+                local_writer.close()
+                await local_writer.wait_closed()
+            if process.returncode is None:
+                process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), 3)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+                raise
+
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("swiftc"), "Apple client SDK required")
     async def test_swift_local_and_pinned_tls(self):
         here = Path(__file__).resolve().parent
@@ -135,6 +189,15 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             "swiftc", "-swift-version", "6", "-target", f"{platform.machine()}-apple-macos15", source, here / "TransportProbe.swift", "-o", binary)
         self.assertEqual(await compile_swift.wait(), 0)
         offer = self.service.admin({"op": "offer"})
+        loop = asyncio.get_running_loop()
+        old_handler = loop.get_exception_handler()
+        def expected_pin_failure(loop, context):
+            exc = context.get("exception")
+            if isinstance(exc, ssl.SSLError) and exc.reason == "TLS_ALERT_CERTIFICATE_UNKNOWN":
+                return
+            (old_handler or (lambda loop, ctx: loop.default_exception_handler(ctx)))(loop, context)
+        loop.set_exception_handler(expected_pin_failure)
+        self.addCleanup(loop.set_exception_handler, old_handler)
         probe = await asyncio.create_subprocess_exec(
             binary, str(self.server.sockets[0].getsockname()[1]), offer["fingerprint"],
             offer["challenge"], self.sock, stderr=asyncio.subprocess.PIPE)
