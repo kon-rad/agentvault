@@ -219,7 +219,8 @@ struct VisionTimelinePreview: View {
         let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
         let timestamp = state.timeline.playback.windowStart + Int64(fraction * state.timeline.playback.duration)
         state.selectTimelineSession(key: component.sessionKey, near: timestamp)
-        if state.timeline.textViewEnabled { state.pendingImmersiveTransition = true }
+        state.timeline.textViewEnabled = true
+        state.pendingImmersiveTransition = true
         let location = value.convert(value.location3D, from: .local, to: interaction.root)
         if interaction.shouldFocus(target: component.sessionId, point: location) { interaction.focus(on: location) }
     }

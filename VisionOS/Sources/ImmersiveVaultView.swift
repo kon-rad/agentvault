@@ -37,6 +37,10 @@ struct ImmersiveVaultView: View {
                 inspector.position = SIMD3<Float>(0.95, 1.35, -1.35)
                 content.add(inspector)
             }
+            if let column = attachments.entity(for: "session-text-column") {
+                worldRoot.addChild(column)
+                column.isEnabled = false
+            }
         } update: { content, attachments in
             timelineScene.rootEntity.isEnabled = (state.activeSpatialScene == .timeline)
             embeddingScene.rootEntity.isEnabled = (state.activeSpatialScene == .embeddingSpace)
@@ -45,15 +49,16 @@ struct ImmersiveVaultView: View {
                 if state.activeSpatialScene == .timeline,
                    state.timeline.textViewEnabled,
                    let session = state.selectedSpatialSession {
-                    if column.parent == nil { content.add(column) }
+                    if column.parent == nil { worldRoot.addChild(column) }
+                    column.isEnabled = true
                     let anchor = timelineScene.ribbonPositions[session.key] ?? SIMD3<Float>(0, 0, 0)
                     let height = column.visualBounds(relativeTo: column).extents.y
                     column.position = [anchor.x - 0.35 + columnOffset.x,
                                        TimelineRealityScene.ribbonHeightMeters - height * 0.5 + columnOffset.y,
                                        anchor.z - 0.22 + columnOffset.z]
-                    column.orientation = simd_quatf(angle: .pi / 2, axis: [0, 1, 0])
+                    column.orientation = simd_quatf(angle: .pi / 3, axis: [0, 1, 0])
                 } else {
-                    column.removeFromParent()
+                    column.isEnabled = false
                 }
             }
 
@@ -72,6 +77,8 @@ struct ImmersiveVaultView: View {
                         onClose: { state.selectedSpatialSession = nil },
                         onMove: { x, y, z in columnOffset += SIMD3<Float>(x, y, z) })
                         .id(session.key)
+                } else {
+                    Color.clear.frame(width: 1, height: 1)
                 }
             }
         }
@@ -170,6 +177,7 @@ struct ImmersiveVaultView: View {
             let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
             state.selectTimelineSession(key: comp.sessionKey,
                 near: playback.windowStart + Int64(fraction * playback.duration))
+            state.timeline.textViewEnabled = true
             let location = value.convert(value.location3D, from: .local, to: interaction.root)
             if interaction.shouldFocus(target: comp.sessionId, point: location) { interaction.focus(on: location) }
             return
@@ -240,7 +248,7 @@ struct ImmersiveVaultView: View {
 
     @ViewBuilder
     private var spatialInspectorCard: some View {
-        if let session = state.selectedSpatialSession {
+        if let session = state.selectedSpatialSession, !state.timeline.textViewEnabled {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(session.harness.uppercased())

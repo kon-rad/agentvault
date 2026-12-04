@@ -259,7 +259,8 @@ struct VisionTimelineTab: View {
                 List(state.timeline.visibleSnapshot.sessions) { session in
                     Button {
                         state.selectSpatialSession(key: session.key)
-                        if state.timeline.textViewEnabled { state.pendingImmersiveTransition = true }
+                        state.timeline.textViewEnabled = true
+                        state.pendingImmersiveTransition = true
                     } label: {
                         HStack {
                             Image(systemName: state.selectedSpatialSession?.key == session.key ? "checkmark.circle.fill" : "bubble.left")
