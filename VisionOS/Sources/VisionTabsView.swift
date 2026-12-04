@@ -243,8 +243,10 @@ struct VisionTimelineTab: View {
                 if let error = state.timelineRemoteError {
                     Text(error).font(.caption).foregroundStyle(.orange)
                 }
-                VisionTimelinePreview(state: state)
-                    .frame(height: 230)
+                if !state.isImmersiveOpen {
+                    VisionTimelinePreview(state: state)
+                        .frame(height: 230)
+                }
                 HStack {
                     Text("Sessions in this window").font(.headline)
                     Spacer()

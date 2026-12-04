@@ -78,9 +78,9 @@ public final class TimelineStore: Sendable {
                 sql += " WHERE e.ts >= ? AND e.ts <= ?"
                 args = [start, end]
             }
-            let timestamps = try Int64.fetchAll(db, sql: sql, arguments: StatementArguments(args))
+            let timestamps = try Int64.fetchCursor(db, sql: sql, arguments: StatementArguments(args))
             var counts = Array(repeating: 0, count: bins)
-            for ts in timestamps {
+            while let ts = try timestamps.next() {
                 let norm = Double(ts - start) / span
                 let idx = min(max(Int(norm * Double(bins)), 0), bins - 1)
                 counts[idx] += 1

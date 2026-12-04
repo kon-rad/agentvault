@@ -23,6 +23,8 @@ struct ImmersiveVaultView: View {
             worldRoot.addChild(interaction.root)
             interaction.root.addChild(timelineScene.rootEntity)
             interaction.root.addChild(embeddingScene.rootEntity)
+            timelineScene.rootEntity.isEnabled = (state.activeSpatialScene == .timeline)
+            embeddingScene.rootEntity.isEnabled = (state.activeSpatialScene == .embeddingSpace)
             applyWorldTransform()
             content.add(worldRoot)
             interaction.install(in: content)
