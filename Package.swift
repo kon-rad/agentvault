@@ -15,7 +15,7 @@ let package = Package(
         .executable(name: "AgentVaultApp", targets: ["AgentVaultApp"])
     ],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", revision: "222bb3b8dfeeb64ebc37873f5564e5fd241fcbb5"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", revision: "7691f85b222a67a66b58499e1b2647443cf0dda7"),
         .package(url: "https://github.com/groue/GRDB.swift", from: "6.0.0"),
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
         .package(url: "https://github.com/kon-rad/luminalog-oss.git", revision: "7551b970a7caf087ac290842efd9d346bbde9b1d")

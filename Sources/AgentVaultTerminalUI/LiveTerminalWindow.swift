@@ -125,7 +125,7 @@ final class TerminalAttachment: NSObject, ObservableObject, @preconcurrency Term
 
     private func render(_ reply: TerminalReply, key: TerminalWindowKey, reset: Bool) throws {
         guard let current = reply.session, current.key == key, let data = reply.data,
-              current.cols > 0, current.rows > 0 else { throw TerminalFailure("Invalid terminal checkpoint") }
+              (1...240).contains(current.cols), (1...100).contains(current.rows) else { throw TerminalFailure("Invalid terminal checkpoint") }
         feeding = true
         defer { feeding = false }
         let emulator = terminal.getTerminal()
@@ -221,14 +221,9 @@ public struct LiveTerminalWindow: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(attachment.session?.title ?? "Terminal").bold()
-                Text(TerminalDirectory.shared.endpoint(for: key.host)?.title ?? key.host)
-                Spacer()
-                if let session = attachment.session {
-                    Text(session.running ? (session.controller ?? "No controller") : session.status)
-                }
-            }
+            #if os(macOS)
+            identity
+            #endif
             if !attachment.message.isEmpty { Text(attachment.message).foregroundStyle(.secondary) }
             TerminalCanvas(terminal: attachment.terminal).frame(maxWidth: .infinity, maxHeight: .infinity)
             #if os(macOS)
@@ -245,7 +240,9 @@ public struct LiveTerminalWindow: View {
         .padding()
         .frame(minWidth: 520, minHeight: 360)
         #if os(visionOS)
-        .ornament(attachmentAnchor: .scene(.bottom)) { controls.padding().glassBackgroundEffect() }
+        .ornament(attachmentAnchor: .scene(.bottom)) {
+            VStack(spacing: 6) { identity; controls }.padding().glassBackgroundEffect()
+        }
         #endif
         .task(id: attempt) {
             guard let endpoint = TerminalDirectory.shared.endpoint(for: key.host) else {
@@ -253,6 +250,17 @@ public struct LiveTerminalWindow: View {
                 return
             }
             await attachment.run(key: key, connect: endpoint.connect)
+        }
+    }
+
+    private var identity: some View {
+        HStack {
+            Text(attachment.session?.title ?? "Terminal").bold()
+            Text(TerminalDirectory.shared.endpoint(for: key.host)?.title ?? key.host)
+            Spacer()
+            if let session = attachment.session {
+                Text(session.running ? (session.controller ?? "No controller") : session.status)
+            }
         }
     }
 

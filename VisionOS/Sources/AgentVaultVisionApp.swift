@@ -36,7 +36,7 @@ struct AgentVaultVisionApp: App {
         }
         .defaultSize(width: 900, height: 600)
 
-        WindowGroup("Terminals", id: "terminal-picker") { TerminalPickerView() }
+        WindowGroup("Terminals", id: "terminal-picker") { TerminalPickerView(suggestedAddress: state.endpoint?.tailscaleHost ?? state.endpoint?.host ?? "") }
             .defaultSize(width: 620, height: 540)
 
         ImmersiveSpace(id: "spatial-vault") {

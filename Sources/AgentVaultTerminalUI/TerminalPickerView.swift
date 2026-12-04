@@ -39,7 +39,8 @@ public struct TerminalPickerView: View {
     @State private var pairing = false
     @State private var refresh = 0
 
-    public init() {}
+    private let suggestedAddress: String
+    public init(suggestedAddress: String = "") { self.suggestedAddress = suggestedAddress }
     public var body: some View {
         VStack(alignment: .leading) {
             HStack {
@@ -61,7 +62,7 @@ public struct TerminalPickerView: View {
             }
         }
         .frame(minWidth: 460, minHeight: 340)
-        .sheet(isPresented: $pairing) { TerminalPairingView() }
+        .sheet(isPresented: $pairing) { TerminalPairingView(suggestedAddress: suggestedAddress) }
     }
 }
 
@@ -105,14 +106,23 @@ private struct TerminalHostSection: View {
                         }
                         Spacer()
                         Text(Date(timeIntervalSince1970: session.lastActivity), style: .relative).font(.caption)
+                        #if os(visionOS)
+                        Label("Open beside timeline", systemImage: "macwindow.badge.plus").font(.caption)
+                        #else
                         Image(systemName: "macwindow.badge.plus")
+                        #endif
                     }.contentShape(Rectangle())
                 }
                 .accessibilityHint("Open beside timeline")
                 .disabled(!online)
             }
         }
-        .task(id: refresh) { await load() }
+        .task(id: refresh) {
+            while !Task.isCancelled {
+                await load()
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            }
+        }
         .sheet(isPresented: $agentsVisible, onDismiss: { Task { await load() } }) {
             TerminalAgentPicker(endpoint: endpoint, open: open)
         }
@@ -129,7 +139,7 @@ private struct TerminalHostSection: View {
             try Task.checkCancellation()
             directory.save(endpoint, id: id, grants: grants)
             sessions = rows
-            status = ""
+            if !online || status.hasPrefix("Unavailable") { status = "" }
             online = true
         } catch {
             guard !Task.isCancelled else { return }
@@ -245,7 +255,8 @@ private struct TerminalAgentPicker: View {
 
 private struct TerminalPairingView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var address = ""
+    @State private var address: String
+    init(suggestedAddress: String) { _address = State(initialValue: suggestedAddress) }
     @State private var port = "54739"
     @State private var fingerprint = ""
     @State private var challenge = ""

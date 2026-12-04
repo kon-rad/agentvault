@@ -1,5 +1,5 @@
 {
-  "originHash" : "48d93b0609bfcf48c0e78063223154bdb51f14707587b5ae0cabba60cd944c4c",
+  "originHash" : "7631ea69845a15bd9e66f83486986389092cd52cdb0bcd0c94907517f0221757",
   "pins" : [
     {
       "identity" : "grdb.swift",
@@ -32,7 +32,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/migueldeicaza/SwiftTerm.git",
       "state" : {
-        "revision" : "222bb3b8dfeeb64ebc37873f5564e5fd241fcbb5"
+        "revision" : "7691f85b222a67a66b58499e1b2647443cf0dda7"
       }
     }
   ],

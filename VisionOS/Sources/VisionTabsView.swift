@@ -35,7 +35,7 @@ struct SpatialShellView: View {
                 .tabItem { Label(VisionTab.search.rawValue, systemImage: VisionTab.search.systemImage) }
                 .tag(VisionTab.search)
 
-            TerminalPickerView()
+            TerminalPickerView(suggestedAddress: state.endpoint?.tailscaleHost ?? state.endpoint?.host ?? "")
                 .tabItem { Label("Terminals", systemImage: "terminal") }
                 .tag(VisionTab.terminals)
 
