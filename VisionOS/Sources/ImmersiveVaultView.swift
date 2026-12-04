@@ -61,7 +61,6 @@ struct ImmersiveVaultView: View {
             transcriptOpenTask?.cancel()
             interaction.stop()
             playback.pause()
-            state.isImmersiveOpen = false
         }
         .onChange(of: state.timeline.revision) { _, _ in updateTimelineGeometry() }
         .onChange(of: state.timeline.enabledCategories) { _, _ in updateTimelineGeometry() }
@@ -173,7 +172,7 @@ struct ImmersiveVaultView: View {
             .foregroundStyle(interaction.isManipulating ? .green : .secondary)
         HStack(spacing: 14) {
             Picker("3D Scene", selection: $state.activeSpatialScene) {
-                ForEach(SpatialSceneMode.allCases) { mode in
+                ForEach(SpatialSceneMode.allCases.filter { $0 != .code || state.codeRoom != nil }) { mode in
                     Text(mode.rawValue).tag(mode)
                 }
             }

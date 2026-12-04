@@ -40,7 +40,14 @@ struct AgentVaultVisionApp: App {
             .defaultSize(width: 620, height: 540)
 
         ImmersiveSpace(id: "spatial-vault") {
-            ImmersiveVaultView(state: state)
+            ZStack {
+                if state.activeSpatialScene == .code {
+                    ImmersiveRepositoryView(state: state)
+                } else {
+                    ImmersiveVaultView(state: state)
+                }
+            }
+            .onDisappear { state.isImmersiveOpen = false }
         }
         .immersionStyle(selection: $immersionStyle, in: .mixed, .progressive)
     }

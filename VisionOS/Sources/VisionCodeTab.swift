@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Pairing owns the client. Replacing it creates a fresh tab, including its inspector.
 struct VisionCodeTab: View {
+    @ObservedObject var state: VisionAppState
     let client: VaultRemoteClient
     @State private var repositories: [CompanionRepository] = []
     @State private var sourceID: UUID?
@@ -33,7 +34,7 @@ struct VisionCodeTab: View {
             } else if let error {
                 ContentUnavailableView("Couldn’t read repositories", systemImage: "macbook", description: Text(error))
             } else if let source = repositories.first(where: { $0.id == sourceID }) {
-                VisionCodeRepository(client: client, source: source)
+                VisionCodeRepository(state: state, client: client, source: source)
                     .id(source.id)
             } else {
                 ContentUnavailableView("No repositories yet", systemImage: "folder",
@@ -42,6 +43,7 @@ struct VisionCodeTab: View {
         }
         .padding(24)
         .task(id: refresh) {
+            state.codeRoom = nil
             loading = true
             error = nil
             do {
@@ -59,11 +61,12 @@ struct VisionCodeTab: View {
 }
 
 private struct VisionCodeRepository: View {
+    @ObservedObject var state: VisionAppState
+    @StateObject private var room = RepositoryRoomSession()
     let client: VaultRemoteClient
     let source: CompanionRepository
     @State private var snapshot: RepositorySnapshot?
     @State private var error: String?
-    @State private var selected: String?
     @State private var query = ""
     @State private var showFind = false
 
@@ -82,10 +85,10 @@ private struct VisionCodeRepository: View {
                         ContentUnavailableView("Empty repository", systemImage: "folder")
                     } else {
                         HStack(spacing: 12) {
-                            VisionRepositoryScene(snapshot: snapshot, rootName: source.name, selectedPath: selected) { selected = $0 }
+                            VisionRepositoryScene(scene: room.scene, snapshot: snapshot, rootName: source.name, selectedPath: room.selection, inRoom: state.isImmersiveOpen && state.activeSpatialScene == .code) { room.selection = $0 }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            if let path = selected, let entry = snapshot.entries.first(where: { $0.path == path }) {
-                                VisionCodeInspector(client: client, snapshot: snapshot, entry: entry, kind: source.kind) { selected = nil }
+                            if let path = room.selection, let entry = snapshot.entries.first(where: { $0.path == path }) {
+                                VisionCodeInspector(client: client, snapshot: snapshot, entry: entry, kind: source.kind) { room.selection = nil }
                                     .id(path)
                                     .frame(width: 300)
                             }
@@ -99,10 +102,13 @@ private struct VisionCodeRepository: View {
             }
         }
         .task {
+            state.codeRoom = nil
             do {
                 let result = try await client.codeSnapshot(for: source.id)
                 try Task.checkCancellation()
+                room.name = source.name
                 snapshot = result
+                state.codeRoom = result.entries.isEmpty ? nil : room
             } catch {
                 guard !Task.isCancelled else { return }
                 self.error = error.localizedDescription
@@ -118,7 +124,7 @@ private struct VisionCodeRepository: View {
                     query.isEmpty || $0.path.localizedCaseInsensitiveContains(query)
                 }.prefix(80).map { $0 }) { entry in
                     Button(entry.path) {
-                        selected = entry.path
+                        room.selection = entry.path
                         showFind = false
                     }
                 }

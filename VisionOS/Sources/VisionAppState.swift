@@ -33,6 +33,7 @@ public enum VisionTab: String, CaseIterable, Identifiable {
 }
 
 public enum SpatialSceneMode: String, CaseIterable, Identifiable, Sendable {
+    case code = "Code"
     case timeline = "3D Timeline"
     case embeddingSpace = "Embedding Space"
 
@@ -83,6 +84,7 @@ public final class VisionAppState: ObservableObject {
     @Published public var serverHostName: String?
 
     // Spatial / Immersive Space
+    @Published var codeRoom: RepositoryRoomSession?
     @Published public var isImmersiveOpen = false
     @Published public var activeSpatialScene: SpatialSceneMode = .timeline
     @Published public var immersionChoice: VisionImmersionChoice = .progressive
@@ -203,6 +205,7 @@ public final class VisionAppState: ObservableObject {
                 token: payload.token
             )
             VaultRemoteEndpointStore.save(ep)
+            self.codeRoom = nil
             self.endpoint = ep
             self.remoteClient = VaultRemoteClient(endpoint: ep)
             Self.useCompanionForLocalVoiceEndpoint(config: &vaultConfig, host: ep.host)
@@ -225,6 +228,7 @@ public final class VisionAppState: ObservableObject {
         lastGraphRevision = -1
         lastEventID = nil
         timelineTask?.cancel()
+        codeRoom = nil
         endpoint = nil
         remoteClient = nil
         isOnline = false
