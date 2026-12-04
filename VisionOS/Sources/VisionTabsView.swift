@@ -21,7 +21,7 @@ struct SpatialShellView: View {
 
             Group {
                 if let client = state.remoteClient {
-                    VisionCodeTab(client: client)
+                    VisionCodeTab(state: state, client: client)
                         .id(ObjectIdentifier(client))
                 } else {
                     ContentUnavailableView {
@@ -100,7 +100,7 @@ struct SpatialShellView: View {
                 if state.isImmersiveOpen {
                     state.pendingImmersiveTransition = false
                 } else {
-                    let scene: SpatialSceneMode = state.selectedTab == .embeddingSpace ? .embeddingSpace : .timeline
+                    let scene: SpatialSceneMode = state.selectedTab == .code ? .code : (state.selectedTab == .embeddingSpace ? .embeddingSpace : .timeline)
                     enterImmersive(scene: scene)
                 }
             } label: {
@@ -111,7 +111,7 @@ struct SpatialShellView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
-            .disabled(state.selectedTab == .code && !state.isImmersiveOpen)
+            .disabled(state.selectedTab == .code && state.codeRoom == nil && !state.isImmersiveOpen)
 
             VisionVoiceFeedback(controller: state.voiceController)
         }

@@ -1,4 +1,5 @@
 import AgentVaultCore
+import AgentVaultTimeline
 import RealityKit
 import SwiftUI
 import UIKit
@@ -6,12 +7,13 @@ import UIKit
 /// A windowed RealityKit scene. Direct children are paged for very broad folders;
 /// nested branches expand automatically while their complete sibling groups fit.
 struct VisionRepositoryScene: View {
+    @ObservedObject var scene: RepositoryRealityModel
     let snapshot: RepositorySnapshot
     let rootName: String
     let selectedPath: String?
+    let inRoom: Bool
     let onSelect: (String) -> Void
 
-    @StateObject private var scene = RepositoryRealityModel()
     @State private var scope = ""
     @State private var page = 0
     @State private var picked: String?
@@ -38,32 +40,36 @@ struct VisionRepositoryScene: View {
                     Spacer()
                 }
             }
-            GeometryReader { geometry in
-                RealityView { content in
-                    content.add(scene.placement)
-                } update: { _ in
-                    scene.setViewport(SIMD2(Float(geometry.size.width / pointsPerMeter),
-                                            Float(geometry.size.height / pointsPerMeter)))
-                }
-                .contentShape(Rectangle())
-                .gesture(SpatialTapGesture().targetedToAnyEntity().onEnded { tap in
-                    guard !scene.loading else { return }
-                    let point = tap.convert(tap.location3D, from: .local, to: scene.tree)
-                    if let path = scene.pick(point) {
-                        picked = path
-                        scene.highlight(path)
-                        onSelect(path)
+            if inRoom {
+                ContentUnavailableView("Repository open in your room", systemImage: "visionpro")
+            } else {
+                GeometryReader { geometry in
+                    RealityView { content in
+                        content.add(scene.placement)
+                    } update: { _ in
+                        scene.setViewport(SIMD2(Float(geometry.size.width / pointsPerMeter),
+                                                Float(geometry.size.height / pointsPerMeter)))
                     }
-                })
-                .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { drag in
-                    let start = dragStart ?? scene.angles
-                    dragStart = start
-                    scene.orbit(start + SIMD2(Float(drag.translation.width) * 0.008,
-                                              Float(drag.translation.height) * 0.008))
-                }.onEnded { _ in dragStart = nil })
-                .overlay {
-                    if scene.loading { ProgressView("Building repository tree…") }
-                    else if let message = scene.error { Text(message).font(.caption).padding().glassBackgroundEffect() }
+                    .contentShape(Rectangle())
+                    .gesture(SpatialTapGesture().targetedToAnyEntity().onEnded { tap in
+                        guard !scene.loading else { return }
+                        let point = tap.convert(tap.location3D, from: .local, to: scene.tree)
+                        if let path = scene.pick(point) {
+                            picked = path
+                            scene.highlight(path)
+                            onSelect(path)
+                        }
+                    })
+                    .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { drag in
+                        let start = dragStart ?? scene.angles
+                        dragStart = start
+                        scene.orbit(start + SIMD2(Float(drag.translation.width) * 0.008,
+                                                  Float(drag.translation.height) * 0.008))
+                    }.onEnded { _ in dragStart = nil })
+                    .overlay {
+                        if scene.loading { ProgressView("Building repository tree…") }
+                        else if let message = scene.error { Text(message).font(.caption).padding().glassBackgroundEffect() }
+                    }
                 }
             }
             HStack {
@@ -98,6 +104,7 @@ struct VisionRepositoryScene: View {
         .onChange(of: selectedPath) {
             guard let path = selectedPath else { scene.highlight(nil); picked = nil; return }
             guard picked != path else { picked = nil; return }
+            if inRoom && scene.hasFace(path) { scene.highlight(path); return }
             if !scene.focus(path) {
                 if let targetPage = scene.pageContaining(path) {
                     scope = RepositoryDirectoryPage.parent(of: path)
@@ -143,7 +150,7 @@ private struct RepositoryDirectoryPage {
 /// Batches all pages and trunk segments, and packs labels into texture atlases. A single
 /// static triangle collider gives exact picks on the skewed nameplates and page faces.
 @MainActor
-private final class RepositoryRealityModel: ObservableObject {
+final class RepositoryRealityModel: ObservableObject {
     @Published private(set) var loading = true
     @Published private(set) var error: String?
     @Published private(set) var visibleCount = 0
@@ -256,6 +263,7 @@ private final class RepositoryRealityModel: ObservableObject {
                                                                         faceIndices: hitMesh.indices.map(UInt16.init))
                 group.components.set(CollisionComponent(shapes: [shape], mode: .default, filter: .init(group: [], mask: [])))
                 group.components.set(InputTargetComponent())
+                group.components.set(ArchiveNavigationTarget())
             }
             try Task.checkCancellation()
             content.children.removeAll()
@@ -320,6 +328,10 @@ private final class RepositoryRealityModel: ObservableObject {
         placement.scale = SIMD3(repeating: scale)
         tree.position = -framing.center
     }
+
+    func ownsHitMesh(_ entity: Entity) -> Bool { entity.parent === content }
+
+    func hasFace(_ path: String) -> Bool { faces.contains { $0.path == path } }
 
     func pick(_ point: SIMD3<Float>) -> String? {
         faces.lazy.filter { $0.path != nil }.compactMap { face in
