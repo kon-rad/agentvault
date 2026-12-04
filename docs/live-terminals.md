@@ -4,7 +4,7 @@ A managed terminal belongs to the Mac that started it. Choose that Mac when you 
 
 ## Set up the host
 
-On each Mac that will run agents, open the AgentVault repository in a shell with Python 3 and the desired harness executables on PATH. Install the per-user login service, giving it the location of your agent configuration vault:
+On each Mac that will run agents, open the AgentVault repository in a shell with Python 3.11 or later and the desired harness executables on PATH. Install the per-user login service, giving it the location of your agent configuration vault:
 
 ```sh
 sh Tools/TerminalHost/install.sh /absolute/path/to/your/vault
@@ -55,3 +55,18 @@ Use the host's tailnet address, gateway port (default 54739), certificate finger
 The per-user host owns the child processes and terminal state. Ghostty and the Mac client each open a local socket. For remote clients, the gateway authenticates the device, enforces the operation's grant, and forwards requests to the same socket. The host arbitrates input and resize across viewers. See the [wire operations and frame limits](../Tools/TerminalHost/PROTOCOL.md).
 
 For a new harness, implement its interactive adapter in Agent Dock, have Dock advertise it in the roster, and verify its effective model when launched inside an existing terminal. Keep persona prompts and credentials on the executing Mac. For a new viewer, use a separate attachment for each session window. Apply a redraw on attach and ordered incremental output thereafter. Obtain a writer lease before forwarding keystrokes or resize. After reconnect, display the restored screen and request control again.
+
+## Verify a development build
+
+From the repository root on a Mac with Xcode installed, create a temporary test environment and run both the host tests and the Swift suite:
+
+```sh
+test_dir=$(mktemp -d)
+python3 -m venv "$test_dir/venv"
+test_python="$test_dir/venv/bin/python"
+"$test_python" -m pip install -r Tools/TerminalHost/requirements.txt -r Tools/TerminalGateway/requirements.txt
+"$test_python" scripts/test-terminal-services.py
+AGENTVAULT_TEST_HOST_PYTHON="$test_python" swift test
+```
+
+The service checks run against temporary sockets and keys. They exercise a real PTY, writer transfer, restored terminal output, native transport and device pairing. The environment variable enables the Swift UI attachment test against the test host. For a cross-device acceptance check, run a configured agent on each of two Macs, open both from the headset during timeline playback and send distinct prompts. Confirm delivery at the corresponding host. Detach, reconnect, and verify that each running agent retains its screen and session identity.

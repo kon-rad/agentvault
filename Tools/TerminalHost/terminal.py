@@ -1,13 +1,15 @@
 """Bounded UTF-8/VT display projection, shared by checkpoints and live viewers."""
 import codecs
 import re
+import unicodedata
 from functools import lru_cache
 
 import pyte
-from pyte import graphics
+from pyte import graphics, charsets
 
 ESC = "\x1b"
 CSI = ESC + "["
+ASCII_TEXT = re.compile(r"[ -~]+")
 PRIVATE = {1, 6, 7, 25, 47, 1000, 1002, 1003, 1004, 1006, 1047, 1049, 2004}
 PALETTE = {v: k for k, v in (graphics.FG_ANSI | graphics.FG_AIXTERM).items()}
 
@@ -29,6 +31,7 @@ class Terminal:
         self.rows, self.cols, self.reply = rows, cols, reply
         self.decoder = codecs.getincrementaldecoder("utf8")("replace")
         self.state = self.pending = ""
+        self.combining = 0
         self.primary = self.buffer(True)
         self.alt = None
 
@@ -83,7 +86,19 @@ class Terminal:
 
     def feed(self, data):
         out = []
-        for ch in self.decoder.decode(data):
+        text = self.decoder.decode(data)
+        position = 0
+        while position < len(text):
+            if not self.state:
+                run = ASCII_TEXT.match(text, position)
+                if run:
+                    self.current[1].feed(run[0])
+                    out.append(run[0])
+                    self.combining = 0
+                    position = run.end()
+                    continue
+            ch = text[position]
+            position += 1
             if self.state == "string":
                 if ch in ("\a", "\x9c"):
                     self.state = ""
@@ -112,6 +127,11 @@ class Terminal:
                     self.state = "charset"
                     self.pending = ch
                 elif ch in "78DEMHc":
+                    if ch == "7":
+                        self.current[0].savepoints.clear()
+                    elif ch == "c":
+                        self.alt = None
+                        self.primary = self.buffer(True)
                     self.current[1].feed(ESC + ch)
                     out.append(ESC + ch)
             elif self.state == "charset":
@@ -127,8 +147,10 @@ class Terminal:
             elif ch in "\x90\x98\x9d\x9e\x9f":
                 self.state = "string"
             elif ch in "\r\n\t\b\v\f" or (ch >= " " and not "\x7f" <= ch <= "\x9f"):
-                self.current[1].feed(ch)
-                out.append(ch)
+                self.combining = self.combining + 1 if unicodedata.combining(ch) else 0
+                if self.combining <= 8:
+                    self.current[1].feed(ch)
+                    out.append(ch)
         return "".join(out).encode()
 
     def paint(self, screen):
@@ -164,7 +186,15 @@ class Terminal:
             parts.append(CSI + "?6h")
             y -= screen.margins.top if screen.margins else 0
         parts.append(CSI + f"{y+1};{min(screen.columns,screen.cursor.x+1)}H")
+        # CUP alone cannot reproduce delayed autowrap at the right edge.
+        if screen.cursor.x == screen.columns and 7 << 5 in screen.mode:
+            line = screen.buffer[screen.cursor.y]
+            x = screen.columns - 1
+            if not line[x].data and x:
+                x -= 1
+            parts.extend([CSI + f"{y+1};{x+1}H", style(line[x][1:]), line[x].data])
         parts.append(style(screen.cursor.attrs[1:]))
+        parts.append(ESC + ("(0" if screen.g0_charset == charsets.VT100_MAP else "(B"))
         for n in (4, 20):
             parts.append(CSI + str(n) + ("h" if n in screen.mode else "l"))
         return "".join(parts)

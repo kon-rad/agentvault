@@ -64,7 +64,7 @@ def show(client, frame, checkpoint=False):
     sys.stdout.buffer.flush()
 
 
-def bridge(client, session):
+def bridge(client, session, control):
     frame = client.call("attach", session_id=session["id"], generation=session["generation"], label="Ghostty")
     lease = None
     previous = None
@@ -77,7 +77,7 @@ def bridge(client, session):
         # Own the outer alternate screen while connected.
         sys.stdout.buffer.write(b"\x1b[?1049h")
         show(client, frame, checkpoint=True)
-        if session["status"] == "running":
+        if control and session["status"] == "running":
             lease = client.call("take_control")["lease"]
         while True:
             try:
@@ -121,7 +121,9 @@ def main():
     new.add_argument("--agent")
     sub.add_parser("list")
     sub.add_parser("catalog")
-    sub.add_parser("attach").add_argument("id")
+    attach = sub.add_parser("attach")
+    attach.add_argument("id")
+    attach.add_argument("--control", action="store_true", help="take the writer lease when attaching")
     args = parser.parse_args()
     c = Client(args.state_dir / "host.sock")
     try:
@@ -144,7 +146,7 @@ def main():
             session = next((s for s in c.call("list")["sessions"] if s["id"] == args.id), None)
             if not session:
                 parser.error("Unknown session ID.")
-        return bridge(c, session)
+        return bridge(c, session, args.verb == "new" or args.control)
     finally:
         c.reader.close()
         c.sock.close()

@@ -65,6 +65,16 @@ class DisplayTests(unittest.TestCase):
         self.assertTrue(replica.current[0].display[0].startswith("primary"))
 
 
+    def test_checkpoint_continues_pending_wide_wrap(self):
+        t = Terminal(5, 4, self.fail)
+        t.feed("AB界".encode())
+        replica = Terminal(5, 4, self.fail)
+        replica.feed(t.checkpoint())
+        for screen in (t, replica):
+            screen.feed(b"!")
+        self.assertEqual(t.current[0].display, replica.current[0].display)
+
+
 class HostTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="avh", dir="/tmp")
@@ -144,7 +154,12 @@ else:
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         winsize(slave, 24, 80)
-        old_settings = termios.tcgetattr(slave)
+        def settings():
+            attrs = termios.tcgetattr(slave)
+            # Darwin sets the transient PENDIN retype flag on a raw->canonical transition.
+            attrs[3] &= ~getattr(termios, "PENDIN", 0)
+            return attrs
+        old_settings = settings()
 
         def run(*args):
             proc = subprocess.Popen([sys.executable, str(HERE / "agentvault-term"),
@@ -172,14 +187,38 @@ else:
         observe(b"stillalive")
         os.write(master, b"\x1d")
         self.assertEqual(shim.wait(3), 0)
-        self.assertEqual(termios.tcgetattr(slave), old_settings)
+        self.assertEqual(settings(), old_settings)
         m, = self.c.call("list")["sessions"]
         self.assertEqual(m["status"], "running")
-        shim = run("attach", m["id"])
+        shim = run("attach", "--control", m["id"])
         observe(b"stillalive")
         os.write(master, b"exit 7\r")
         self.assertEqual(shim.wait(4), 7)
-        self.assertEqual(termios.tcgetattr(slave), old_settings)
+        self.assertEqual(settings(), old_settings)
+
+    def test_slow_viewer_checkpoint_and_memory_only_output(self):
+        m = self.c.call("new", request_id="flood")["session"]
+        self.attach(self.c, m)
+        token = self.c.call("take_control")["lease"]
+        cmd = b"yes abcdef | head -c 140000; printf 'memory%s\\n' only; exit\r"
+        self.c.call("input", lease=token, data=base64.b64encode(cmd).decode())
+        for _ in range(400):
+            session, = self.c.call("list")["sessions"]
+            if session["status"] == "exited":
+                break
+            time.sleep(.02)
+        self.assertEqual(session["status"], "exited")
+        frame = self.c.call("read")
+        self.assertTrue(frame["reset"])
+        self.assertIn(b"memoryonly", base64.b64decode(frame["data"]))
+        self.assertNotIn(b"memoryonly", (self.directory / "host.sqlite3").read_bytes())
+
+    def test_shutdown_with_connected_viewer(self):
+        m = self.c.call("new", request_id="shutdown")["session"]
+        self.attach(self.c, m)
+        self.proc.terminate()
+        self.assertEqual(self.proc.wait(timeout=3), 0)
+        self.assertEqual(self.c.stream.readline(), b"")
 
     def test_duplicate_and_restart(self):
         req = self.launch("pilot")

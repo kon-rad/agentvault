@@ -205,6 +205,7 @@ class Host:
                     self.save(m)
         self.generation = uid()
         self.live = {}
+        self.clients = set()
         user = pwd.getpwuid(os.getuid())
         self.shell = args.shell or user.pw_shell or "/bin/sh"
         self.env = {k: os.environ[k] for k in ("PATH", "TMPDIR", "SSH_AUTH_SOCK", "LANG", "LC_ALL")
@@ -276,6 +277,7 @@ class Host:
         return m
 
     async def client(self, reader, writer):
+        self.clients.add(writer)
         connection = Connection(self)
         try:
             if not same_user(writer.get_extra_info("socket")):
@@ -298,6 +300,7 @@ class Host:
         except (ConnectionError, ValueError, BrokenPipeError):
             pass
         finally:
+            self.clients.discard(writer)
             connection.detach()
             writer.close()
 
@@ -386,6 +389,9 @@ async def main(args):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
     async with server:
         await stop.wait()
+        server.close()
+        for client in tuple(h.clients):
+            client.close()
     for s in h.live.values():
         s.close_fd()
     path.unlink(missing_ok=True)
