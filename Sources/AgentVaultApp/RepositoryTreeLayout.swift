@@ -13,7 +13,11 @@ struct RepositoryTreeLayout {
         let pageHeight: Double
     }
 
-    struct Segment { let start: Point; let end: Point }
+    struct Segment {
+        let start: Point
+        let end: Point
+        var fileRailFor: String? = nil
+    }
 
     var plates: [Plate] = []
     var lines: [Segment] = []
@@ -57,24 +61,25 @@ struct RepositoryTreeLayout {
         var pending = [(path: "", axis: Point.zero, angle: 0.0)]
         while let directory = pending.popLast() {
             let items = children[directory.path] ?? []
+            let folders = items.filter { $0.kind == .folder }
+            let files = items.filter { $0.kind != .folder }.sorted { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
             let axis = directory.axis
-            let half = max(0, Double(items.count - 1)) * Self.rowPitch / 2
-            let firstY = directory.path.isEmpty ? axis.y + Self.rowPitch : axis.y - half
+            let stationCount = folders.count + (files.isEmpty ? 0 : 1)
+            let half = Double(max(0, stationCount - 1)) * Self.rowPitch / 2
+            let firstY = directory.path.isEmpty ? axis.y + (stationCount == 0 ? 0 : Self.rowPitch) : axis.y - half
             let topY = directory.path.isEmpty ? axis.y : firstY - Self.rowPitch / 2
             let bottomY = firstY + 2 * half + Self.rowPitch / 2
             let trunk = Segment(start: Point(axis.x, topY, axis.z), end: Point(axis.x, bottomY, axis.z))
             lines.append(trunk)
             if !seedOnly { drawing.reserveWire(from: camera.position(trunk.start), to: camera.position(trunk.end)) }
 
-            for (i, entry) in items.enumerated() {
-                let folder = entry.kind == .folder
+            for (i, entry) in folders.enumerated() {
                 let angle = directory.angle + Double(i) * .pi / 7
                 let joint = Point(axis.x, firstY + Double(i) * Self.rowPitch, axis.z)
-                let width = labelWidth(entry.name) + (folder ? 16 : 0)
-                let height = folder ? 0 : Self.pageHeight(entry.lineCount)
+                let width = labelWidth(entry.name) + 16
                 let descendants = sizes[entry.path] ?? 0
                 let forkRadius = descendants == 0 ? 0 : 24 + 5 * log2(1 + Double(descendants))
-                let extensionLength = folder ? width / 2 + 50 + forkRadius * 0.75 : 0
+                let extensionLength = width / 2 + 50 + forkRadius * 0.75
                 let startDistance = Self.minimumArm + width / 2
                 var best: (cost: Double, angle: Double, center: Point, tip: Point, direction: Point,
                            boxes: [Occupancy.Box], screenBounds: CGRect)?
@@ -87,10 +92,7 @@ struct RepositoryTreeLayout {
                     guard abs(ray.x) > 0.14 else { continue }
                     let right = RepositoryProjection.readableRight(radial: direction, yaw: yaw)
                     let label = camera.face(center: joint, right: right, width: width, height: Self.labelHeight).bounds
-                    let pageHeight = max(1.2, height)
-                    let page = camera.face(center: joint + Point(0, (Self.labelHeight + pageHeight) / 2, 0),
-                                           right: right, width: Self.pageWidth, height: pageHeight).bounds
-                    let face = (folder ? label : label.union(page)).insetBy(dx: -4, dy: -4)
+                    let face = label.insetBy(dx: -4, dy: -4)
                     var distance = startDistance
                     var attempts = 0
                     while true {
@@ -100,7 +102,7 @@ struct RepositoryTreeLayout {
                             let center = joint + direction * distance
                             let tip = center + direction * extensionLength
                             let boxes = Occupancy.footprint(center: center, direction: right, width: width,
-                                                            height: height, tip: tip, forkRadius: forkRadius)
+                                                            tip: tip, forkRadius: forkRadius)
                             if seedOnly || space.score(boxes) == 0 || attempts >= 16 {
                                 let crossingCost = seedOnly ? 0 : drawing.wirePenalty(face: rect, start: camera.position(joint),
                                                                        end: camera.position(tip))
@@ -130,17 +132,97 @@ struct RepositoryTreeLayout {
                     drawing.reserveWire(from: camera.position(joint), to: camera.position(tip))
                     space.reserve(chosen.boxes)
                 }
-                plates.append(Plate(entry: entry, center: chosen.center, direction: chosen.direction, width: width, pageHeight: height))
+                plates.append(Plate(entry: entry, center: chosen.center, direction: chosen.direction, width: width, pageHeight: 0))
                 lines.append(Segment(start: joint, end: tip))
-                if folder {
-                    if expanded.contains(entry.path) {
-                        pending.append((entry.path, tip, chosen.angle + .pi / 24))
-                    } else {
-                        lines.append(Segment(start: tip - Point(0, 8, 0), end: tip + Point(0, 8, 0)))
-                    }
+                if expanded.contains(entry.path) {
+                    pending.append((entry.path, tip, chosen.angle + .pi / 24))
+                } else {
+                    lines.append(Segment(start: tip - Point(0, 8, 0), end: tip + Point(0, 8, 0)))
                 }
             }
+
+            if !files.isEmpty {
+                let joint = Point(axis.x, firstY + Double(folders.count) * Self.rowPitch, axis.z)
+                addFileRail(files, directory: directory.path, joint: joint, camera: camera, yaw: yaw,
+                            pitch: pitch, seedOnly: seedOnly, labelWidth: labelWidth, drawing: &drawing)
+            }
         }
+    }
+
+    private struct RailLeaf {
+        let entry: RepositoryEntry
+        let width: Double
+        let height: Double
+        let label: CGRect
+        let page: CGRect
+    }
+
+    private mutating func addFileRail(_ files: [RepositoryEntry], directory: String, joint: Point,
+                                      camera: RepositoryProjection, yaw: Double, pitch: Double, seedOnly: Bool,
+                                      labelWidth: (String) -> Double, drawing: inout ProjectedPacking) {
+        let right = camera.horizontal
+        let leaves = files.map { entry in
+            let width = labelWidth(entry.name)
+            let height = Self.pageHeight(entry.lineCount)
+            let pageHeight = max(1.2, height)
+            let label = RepositoryProjection.fileLabel(at: joint, width: width, height: Self.labelHeight,
+                                                       rail: right, yaw: yaw, pitch: pitch).projected(by: camera)
+            let page = camera.face(center: joint + Point(0, pageHeight / 2, 0), right: right,
+                                   width: Self.pageWidth, height: pageHeight)
+            return RailLeaf(entry: entry, width: width, height: height,
+                            label: label.bounds.insetBy(dx: -4, dy: -4), page: page.bounds.insetBy(dx: -4, dy: -4))
+        }
+
+        // Parallel 45° names can share horizontal extent even when their filenames are very long.
+        // A horizontal displacement of thickness/sin(45°) clears both diagonals. The upright
+        // pages live on the opposite side of the rail and only require their own width.
+        let spacing = max(Self.pageWidth, Self.labelHeight * sqrt(2)) + 12
+        func arrange(sign: Double) -> (offsets: [Double], reach: Double) {
+            var offsets = [Double](repeating: 0, count: leaves.count)
+            var distance = Self.minimumArm
+            let ray = CGPoint(x: sign, y: 0)
+            for i in leaves.indices {
+                let index = sign > 0 ? i : leaves.count - 1 - i
+                let leaf = leaves[index]
+                if !seedOnly {
+                    var attempts = 0
+                    while true {
+                        let label = leaf.label.offsetBy(dx: sign * distance, dy: 0)
+                        let page = leaf.page.offsetBy(dx: sign * distance, dy: 0)
+                        let jump = max(drawing.escapeDistance(label, along: ray), drawing.escapeDistance(page, along: ray))
+                        if jump == 0 { break }
+                        attempts += 1
+                        if attempts >= 16 {
+                            distance += ProjectedPacking.exit(label.union(page), from: drawing.extent, along: ray) + 2
+                        } else { distance += jump + 2 }
+                    }
+                }
+                offsets[index] = sign * distance
+                distance += spacing
+            }
+            return (offsets, distance - spacing + Self.pageWidth / 2 + 4)
+        }
+
+        var solution = arrange(sign: 1)
+        var sign = 1.0
+        let compact = Self.minimumArm + Double(leaves.count - 1) * spacing + Self.pageWidth / 2 + 4
+        if !seedOnly && solution.reach > compact + 1 {
+            let left = arrange(sign: -1)
+            if left.reach < solution.reach { solution = left; sign = -1 }
+        }
+        // Defer all reservations until the rail is packed. Long diagonal names on
+        // this rail have overlapping bounding boxes but disjoint faces by construction.
+        for (leaf, offset) in zip(leaves, solution.offsets) {
+            plates.append(Plate(entry: leaf.entry, center: joint + right * offset, direction: right,
+                                width: leaf.width, pageHeight: leaf.height))
+            if !seedOnly {
+                drawing.reserve(leaf.label.offsetBy(dx: offset, dy: 0))
+                drawing.reserve(leaf.page.offsetBy(dx: offset, dy: 0))
+            }
+        }
+        let tip = joint + right * (sign * solution.reach)
+        lines.append(Segment(start: joint, end: tip, fileRailFor: directory))
+        if !seedOnly { drawing.reserveWire(from: camera.position(joint), to: camera.position(tip)) }
     }
 
     /// Unscaled arranged-view bounds are a conservative enclosure of each name and
@@ -148,18 +230,53 @@ struct RepositoryTreeLayout {
     private struct ProjectedPacking {
         typealias Cell = SIMD2<Int>
         var extent = CGRect.null
-        private var bins = [Cell: [CGRect]]()
+        private var levels = [Level]()
         private var wires = Set<Cell>()
 
-        private func cell(_ p: CGPoint, size: Double = 96) -> Cell {
+        private static func cell(_ p: CGPoint, size: Double) -> Cell {
             Cell(Int(floor(p.x / size)), Int(floor(p.y / size)))
         }
 
-        mutating func reserve(_ rect: CGRect) {
-            let lo = cell(CGPoint(x: rect.minX, y: rect.minY)), hi = cell(CGPoint(x: rect.maxX, y: rect.maxY))
-            for x in lo.x...hi.x {
-                for y in lo.y...hi.y { bins[Cell(x, y), default: []].append(rect) }
+        // Store each face at a resolution appropriate to its extent. A very long
+        // diagonal name may have a huge enclosing rectangle despite using little ink.
+        // It occupies at most 25 cells; a large query only visits populated records
+        // if enumerating empty fine-grid coordinates would be more expensive.
+        private struct Level {
+            let size: Double
+            var extent = CGRect.null
+            var bins = [Cell: [CGRect]]()
+            var records = [CGRect]()
+
+            mutating func insert(_ rect: CGRect) {
+                let lo = cell(CGPoint(x: rect.minX, y: rect.minY), size: size)
+                let hi = cell(CGPoint(x: rect.maxX, y: rect.maxY), size: size)
+                for x in lo.x...hi.x {
+                    for y in lo.y...hi.y { bins[Cell(x, y), default: []].append(rect) }
+                }
+                records.append(rect)
+                extent = extent.union(rect)
             }
+
+            func nearby(_ rect: CGRect, visit: (CGRect) -> Void) {
+                guard rect.intersects(extent) else { return }
+                let lo = cell(CGPoint(x: rect.minX, y: rect.minY), size: size)
+                let hi = cell(CGPoint(x: rect.maxX, y: rect.maxY), size: size)
+                if Double(hi.x - lo.x + 1) * Double(hi.y - lo.y + 1) > Double(records.count) {
+                    for other in records where other.intersects(rect) { visit(other) }
+                } else {
+                    for x in lo.x...hi.x {
+                        for y in lo.y...hi.y {
+                            for other in bins[Cell(x, y)] ?? [] where other.intersects(rect) { visit(other) }
+                        }
+                    }
+                }
+            }
+        }
+
+        mutating func reserve(_ rect: CGRect) {
+            let level = max(0, Int(ceil(log2(max(1, max(rect.width, rect.height)) / 384))))
+            while levels.count <= level { levels.append(Level(size: 96 * pow(2, Double(levels.count)))) }
+            levels[level].insert(rect)
             extent = extent.union(rect)
         }
 
@@ -173,12 +290,9 @@ struct RepositoryTreeLayout {
         }
 
         func escapeDistance(_ rect: CGRect, along ray: CGPoint) -> Double {
-            let lo = cell(CGPoint(x: rect.minX, y: rect.minY)), hi = cell(CGPoint(x: rect.maxX, y: rect.maxY))
             var jump = 0.0
-            for x in lo.x...hi.x {
-                for y in lo.y...hi.y {
-                    for other in bins[Cell(x, y)] ?? [] { jump = max(jump, Self.exit(rect, from: other, along: ray)) }
-                }
+            for level in levels {
+                level.nearby(rect) { jump = max(jump, Self.exit(rect, from: $0, along: ray)) }
             }
             return jump
         }
@@ -195,13 +309,15 @@ struct RepositoryTreeLayout {
         }
 
         mutating func reserveWire(from a: CGPoint, to b: CGPoint) {
-            Self.samples(from: a, to: b) { wires.insert(cell($0, size: 24)) }
+            Self.samples(from: a, to: b) { wires.insert(Self.cell($0, size: 24)) }
         }
 
         func wirePenalty(face: CGRect, start: CGPoint, end: CGPoint) -> Double {
-            var cost = wires.contains(cell(CGPoint(x: face.midX, y: face.midY), size: 24)) ? 60.0 : 0
+            var cost = wires.contains(Self.cell(CGPoint(x: face.midX, y: face.midY), size: 24)) ? 60.0 : 0
             Self.samples(from: start, to: end) { p in
-                if bins[cell(p)]?.contains(where: { $0.contains(p) }) == true { cost += 20 }
+                if levels.contains(where: { level in
+                    level.bins[Self.cell(p, size: level.size)]?.contains(where: { $0.contains(p) }) == true
+                }) { cost += 20 }
             }
             return cost
         }
@@ -215,18 +331,13 @@ struct RepositoryTreeLayout {
         typealias Cell = SIMD3<Int>
         var used = Set<Cell>()
 
-        static func footprint(center: Point, direction: Point, width: Double, height: Double,
+        static func footprint(center: Point, direction: Point, width: Double,
                               tip: Point, forkRadius: Double) -> [Box] {
             let radius = min(160, width / 2)
             let horizontal = Point(abs(direction.x) * radius + 3, 0, abs(direction.z) * radius + 3)
             let label = Box(min: center - horizontal - Point(0, labelHeight / 2, 0),
                             max: center + horizontal + Point(0, labelHeight / 2, 0))
             var boxes = [label]
-            if height > 0 {
-                let page = Point(abs(direction.x) * pageWidth / 2 + 2, 0, abs(direction.z) * pageWidth / 2 + 2)
-                let attachment = center + Point(0, labelHeight / 2, 0)
-                boxes.append(Box(min: attachment - page, max: attachment + page + Point(0, height, 0)))
-            }
             if forkRadius > 0 {
                 let extent = Point(forkRadius, rowPitch, forkRadius)
                 boxes.append(Box(min: tip - extent, max: tip + extent))
