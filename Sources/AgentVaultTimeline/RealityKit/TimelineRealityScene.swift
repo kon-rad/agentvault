@@ -41,6 +41,7 @@ public final class TimelineRealityScene {
     private var lastTextRevision: Int?
     private var lastSelectionKey: String?
     private static let maxEventMarkers = 12_000
+    private static let maxInteractiveRibbons = 512
 
     private struct Vertex {
         var position: SIMD3<Float>
@@ -83,6 +84,7 @@ public final class TimelineRealityScene {
         let span = max(Double(snapshot.windowEnd - snapshot.windowStart), 1.0)
         let halfW = Self.worldWidthMeters * 0.5
         let markerStride = max(1, (snapshot.totalEvents + Self.maxEventMarkers - 1) / Self.maxEventMarkers)
+        let hitTargetStride = max(1, (snapshot.sessions.count + Self.maxInteractiveRibbons - 1) / Self.maxInteractiveRibbons)
 
         // Group sessions by harness for batched LowLevelMesh per harness color (at most 6 draw calls!)
         var verticesByHarness: [String: [Vertex]] = [:]
@@ -92,7 +94,7 @@ public final class TimelineRealityScene {
         var eventVertsByCat: [TimelineEventCategory: [Vertex]] = [:]
         var eventIdxByCat: [TimelineEventCategory: [UInt32]] = [:]
 
-        for session in snapshot.sessions {
+        for (sessionIndex, session) in snapshot.sessions.enumerated() {
             let x0Norm = Float(min(max(Double(session.startedAt - snapshot.windowStart) / span, 0), 1))
             let x1Norm = Float(min(max(Double(session.endedAt - snapshot.windowStart) / span, 0), 1))
             let x0 = x0Norm * Self.worldWidthMeters - halfW
@@ -142,20 +144,22 @@ public final class TimelineRealityScene {
                 eventIdxByCat[ev.category, default: []].append(contentsOf: [eBase, eBase + 1, eBase + 2, eBase, eBase + 2, eBase + 3])
             }
 
-            // Native visionOS gaze hover + SpatialTapGesture proxy collider per ribbon
-            let hitBox = Entity()
-            hitBox.name = "ribbon:\(session.key)"
-            hitBox.position = SIMD3<Float>(midX, y1 * 0.5, zPos)
-            hitBox.components.set(CollisionComponent(shapes: [.generateBox(width: width, height: y1, depth: 0.015)]))
-            hitBox.components.set(InputTargetComponent(allowedInputTypes: .all))
-            hitBox.components.set(HoverEffectComponent())
-            hitBox.components.set(TimelineSessionComponent(
-                sessionKey: session.key,
-                sessionId: session.id,
-                title: session.title,
-                harness: session.harness
-            ))
-            ribbonsEntity.addChild(hitBox)
+            // Keep the physics scene bounded at long ranges. The session list remains complete.
+            if sessionIndex.isMultiple(of: hitTargetStride) {
+                let hitBox = Entity()
+                hitBox.name = "ribbon:\(session.key)"
+                hitBox.position = SIMD3<Float>(midX, y1 * 0.5, zPos)
+                hitBox.components.set(CollisionComponent(shapes: [.generateBox(width: width, height: y1, depth: 0.015)]))
+                hitBox.components.set(InputTargetComponent(allowedInputTypes: .all))
+                hitBox.components.set(HoverEffectComponent())
+                hitBox.components.set(TimelineSessionComponent(
+                    sessionKey: session.key,
+                    sessionId: session.id,
+                    title: session.title,
+                    harness: session.harness
+                ))
+                ribbonsEntity.addChild(hitBox)
+            }
 
         }
 
