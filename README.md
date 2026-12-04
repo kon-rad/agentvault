@@ -22,6 +22,14 @@ AgentVault ingests transcripts from **Claude Code**, **Codex**, **Hermes**, **pi
 
 ---
 
+## Explore a repository on Mac
+
+Open **Code → Add Repository** and choose a local folder or paste a public GitHub repository URL. Use the repository selector to switch trees and **Refresh** to index changes. Drag to orbit, Shift-drag to pan, and scroll or pinch to zoom. Double-click a folder to expand it. **Find Path** opens nested entries directly.
+
+Each directory forms a vertical trunk with spiraling stems. Blue plates name files and amber plates name folders. A 60-line file fills one US Letter-shaped page. Longer files extend downward at the same width. Select a plate or page to read the path, edit date and file contents.
+
+The Mac stores a metadata snapshot. Local files open from the working folder and GitHub previews open at the indexed commit. GitHub indexing uses the Mac's Git executable and needs a network connection. Text previews show up to 256 KiB and line counts cover text files up to 8 MiB. Code snapshots stay outside transcript search and sync.
+
 ## Why Store Your AI Sessions in Your Own Local Database?
 
 Every day, you and your AI coding agents solve hard bugs, debate architecture trade-offs, discover subtle library quirks, and write thousands of lines of reasoning — and almost all of it gets trapped inside incompatible, ephemeral log formats scattered across `~/.claude`, `~/.codex`, `~/.hermes`, `~/.pi`, and `~/.gemini`.

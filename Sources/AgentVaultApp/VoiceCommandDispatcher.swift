@@ -93,6 +93,8 @@ enum VoiceCommandDispatcher {
             case .resetFilters(let scope):
                 if scope == "current_tab" {
                     switch state.selectedTab {
+                    case .code:
+                        continue
                     case .timeline:
                         state.timelineBus.send(.resetFilters)
                     case .dashboard:
@@ -227,6 +229,7 @@ enum VoiceCommandDispatcher {
         switch tab {
         case .dashboard: return "overview"
         case .timeline: return "timeline"
+        case .code: return "code"
         case .embeddingSpace: return "embedding-space"
         case .list: return "sessions"
         case .chat: return "transcripts"

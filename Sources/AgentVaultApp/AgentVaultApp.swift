@@ -8,6 +8,7 @@ import GRDB
 enum AppTab: String, CaseIterable, Identifiable {
     case dashboard = "Overview"
     case timeline = "Timeline"
+    case code = "Code"
     case embeddingSpace = "Embedding Space"
     case list = "Sessions"
     case chat = "Transcripts"
@@ -21,6 +22,7 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .dashboard: return "chart.bar.xaxis"
         case .timeline: return "cube.transparent"
+        case .code: return "chevron.left.forwardslash.chevron.right"
         case .embeddingSpace: return "circle.grid.3x3"
         case .list: return "list.bullet.rectangle"
         case .chat: return "doc.text.magnifyingglass"
@@ -77,6 +79,7 @@ final class AppState: ObservableObject {
     var analyticsEngine: AnalyticsEngine
     let sessionDetailStore: SessionDetailStore
     let timelineBus = TimelineCommandBus()
+    lazy var codeWorkspace = RepositoryWorkspace(directory: URL(fileURLWithPath: db.path).deletingLastPathComponent().appendingPathComponent("Repositories"))
     lazy var voiceController: VoiceController = VoiceController(appState: self)
     let allowsSync: Bool
     private var externalDataVersion: Int?
@@ -121,6 +124,7 @@ final class AppState: ObservableObject {
             switch args[idx + 1].lowercased() {
             case "overview", "dashboard": selectedTab = .dashboard
             case "timeline", "3d": selectedTab = .timeline
+            case "code": selectedTab = .code
             case "embedding-space": selectedTab = .embeddingSpace
             case "sessions", "list": selectedTab = .list
             case "transcripts", "chat": selectedTab = .chat
@@ -442,7 +446,7 @@ struct AgentVaultApp: App {
 
                     Spacer()
 
-                    if state.selectedTab != .embeddingSpace && state.selectedTab != .timeline && state.selectedTab != .terminals {
+                    if ![.embeddingSpace, .timeline, .code, .terminals].contains(state.selectedTab) {
                         Picker("Harness", selection: $state.harnessFilter) {
                             Text("All Harnesses").tag("all")
                             ForEach(state.availableHarnesses, id: \.self) { h in
@@ -482,6 +486,8 @@ struct AgentVaultApp: App {
                             commandBus: state.timelineBus,
                             onOpenTranscript: state.openChat
                         )
+                    case .code:
+                        RepositoryCodeView(workspace: state.codeWorkspace)
                     case .embeddingSpace:
                         EmbeddingSpacePageView(db: state.db, syncRevision: state.syncRevision,
                                                onOpenSession: state.openSession, onOpenTranscript: { state.openChat(sessionKey: $0, scrollToSeq: $1) })
