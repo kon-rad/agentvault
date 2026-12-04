@@ -339,6 +339,9 @@ public final class VisionAppState: ObservableObject {
             // Initialize the six-hour window from the actual cached data first.
             await timeline.reload(db: db, harness: "all", remoteClient: remoteClient)
             guard fetchRemote, let client = remoteClient else { return }
+            // The 30-day replica and event-ID delta sync already cover preset windows.
+            // Historical custom windows still need explicit backfill.
+            guard timeline.isCustomWindow || lastDeltaTs == 0 else { return }
             let start = timeline.playback.windowStart
             let end = timeline.playback.windowEnd
             let database = db
@@ -408,9 +411,11 @@ public final class VisionAppState: ObservableObject {
         let database = db
         let client = remoteClient
         let cached: TranscriptColumnModel.Loader = { key in
-            try await database.dbPool.read { sql in
-                try EventRecord.fetchAll(sql, sql: "SELECT * FROM events WHERE session_key = ? AND active = 1 ORDER BY seq ASC", arguments: [key])
-            }
+            try await Task.detached(priority: .utility) {
+                try database.dbPool.read { sql in
+                    try EventRecord.fetchAll(sql, sql: "SELECT * FROM events WHERE session_key = ? AND active = 1 ORDER BY seq ASC", arguments: [key])
+                }
+            }.value
         }
         let remote: TranscriptColumnModel.Loader?
         if let client {

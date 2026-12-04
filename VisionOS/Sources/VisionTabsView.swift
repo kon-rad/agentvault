@@ -244,12 +244,14 @@ struct VisionTimelineTab: View {
                     .disabled(state.isSyncing || state.endpoint == nil)
                 }
                 VisionTimelineControls(timeline: state.timeline, reload: { reload() },
-                                       textChanged: { state.refreshTimelineText() })
+                                       textChanged: {})
                 if let error = state.timelineRemoteError {
                     Text(error).font(.caption).foregroundStyle(.orange)
                 }
-                VisionTimelinePreview(state: state)
-                    .frame(height: 230)
+                if !state.isImmersiveOpen {
+                    VisionTimelinePreview(state: state)
+                        .frame(height: 230)
+                }
                 HStack {
                     Text("Sessions in this window").font(.headline)
                     Spacer()
@@ -262,7 +264,8 @@ struct VisionTimelineTab: View {
                 List(state.timeline.visibleSnapshot.sessions) { session in
                     Button {
                         state.selectSpatialSession(key: session.key)
-                        openWindow(id: "session-transcript", value: session.key)
+                        state.timeline.textViewEnabled = true
+                        state.pendingImmersiveTransition = true
                     } label: {
                         HStack {
                             Image(systemName: state.selectedSpatialSession?.key == session.key ? "checkmark.circle.fill" : "bubble.left")

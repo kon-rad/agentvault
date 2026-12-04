@@ -45,7 +45,7 @@ final class SpatialTimelineTests: XCTestCase {
         XCTAssertFalse(model.playback.isPlaying)
     }
 
-    func testTextViewKeepsNearestTwentyFourCompleteEvents() async throws {
+    func testExplicitTextPanelLoadKeepsNearestTwentyFourCompleteEvents() async throws {
         let database = try VaultDatabase.inMemory()
         try await database.dbPool.write { db in
             try SessionRecord(key: "many", harness: "codex", machine: "fixture", nativeId: "many",
@@ -61,6 +61,7 @@ final class SpatialTimelineTests: XCTestCase {
         timeline.playback.seek(to: 1030)
         timeline.textViewEnabled = true
         await timeline.reload(db: database, harness: "all")
+        await timeline.refreshTextPanels(db: database)
         XCTAssertEqual(timeline.textPanels.count, 24)
         XCTAssertEqual(timeline.textPanels.first?.seq, 30)
         XCTAssertEqual(timeline.textPanels.first?.text, String(repeating: "complete line\n", count: 30))
@@ -118,6 +119,7 @@ final class SpatialTimelineTests: XCTestCase {
         XCTAssertEqual(spatial.playback.windowEnd, now)
         XCTAssertEqual(spatial.playback.normalizedPlayhead, 0.5)
         XCTAssertEqual(spatial.playback.speed, .x300)
+        XCTAssertEqual(spatial.visibleSnapshot.totalEvents, 4)
         spatial.enabledHarnesses = ["codex"]
         spatial.enabledCategories = [.user]
         XCTAssertEqual(spatial.visibleSnapshot.sessions.count, 1)

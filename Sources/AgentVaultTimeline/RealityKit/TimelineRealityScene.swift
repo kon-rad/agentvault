@@ -32,9 +32,17 @@ public final class TimelineRealityScene {
     public let rootEntity = Entity()
     public let ribbonsEntity = Entity()
     public let textPlanesEntity = Entity()
+    private let selectionEntity = Entity()
     public let playheadEntity: ModelEntity
     public private(set) var currentSnapshot: TimelineSnapshot?
     public private(set) var ribbonPositions: [String: SIMD3<Float>] = [:]
+    private var sessionBoxes: [String: [(position: SIMD3<Float>, width: Float)]] = [:]
+    private var lastGeometryRevision: Int?
+    private var lastTextRevision: Int?
+    private var textRenderTask: Task<Void, Never>?
+    private var lastSelectionKey: String?
+    private static let maxEventMarkers = 12_000
+    private static let maxInteractiveRibbons = 512
 
     private struct Vertex {
         var position: SIMD3<Float>
@@ -47,6 +55,7 @@ public final class TimelineRealityScene {
         ribbonsEntity.name = "TimelineRibbons"
         rootEntity.addChild(ribbonsEntity)
         rootEntity.addChild(textPlanesEntity)
+        rootEntity.addChild(selectionEntity)
 
         // Glowing vertical playhead bar
         let barMesh = MeshResource.generateBox(width: 0.006, height: 0.34, depth: 1.4, cornerRadius: 0.002)
@@ -58,14 +67,26 @@ public final class TimelineRealityScene {
         rootEntity.addChild(playhead)
     }
 
+    @discardableResult
     public func update(snapshot: TimelineSnapshot, selectedSessionKey: String?,
-                       enabledCategories: Set<TimelineEventCategory> = Set(TimelineEventCategory.allCases)) {
+                       enabledCategories: Set<TimelineEventCategory> = Set(TimelineEventCategory.allCases),
+                       geometryRevision: Int) -> Bool {
+        guard lastGeometryRevision != geometryRevision else {
+            selectSession(key: selectedSessionKey)
+            return false
+        }
+        lastGeometryRevision = geometryRevision
+        lastTextRevision = nil
+        textRenderTask?.cancel()
         self.currentSnapshot = snapshot
         ribbonsEntity.children.removeAll()
         ribbonPositions.removeAll()
+        sessionBoxes.removeAll()
 
         let span = max(Double(snapshot.windowEnd - snapshot.windowStart), 1.0)
         let halfW = Self.worldWidthMeters * 0.5
+        let markerStride = max(1, (snapshot.totalEvents + Self.maxEventMarkers - 1) / Self.maxEventMarkers)
+        let hitTargetStride = max(1, (snapshot.sessions.count + Self.maxInteractiveRibbons - 1) / Self.maxInteractiveRibbons)
 
         // Group sessions by harness for batched LowLevelMesh per harness color (at most 6 draw calls!)
         var verticesByHarness: [String: [Vertex]] = [:]
@@ -75,7 +96,7 @@ public final class TimelineRealityScene {
         var eventVertsByCat: [TimelineEventCategory: [Vertex]] = [:]
         var eventIdxByCat: [TimelineEventCategory: [UInt32]] = [:]
 
-        for session in snapshot.sessions {
+        for (sessionIndex, session) in snapshot.sessions.enumerated() {
             let x0Norm = Float(min(max(Double(session.startedAt - snapshot.windowStart) / span, 0), 1))
             let x1Norm = Float(min(max(Double(session.endedAt - snapshot.windowStart) / span, 0), 1))
             let x0 = x0Norm * Self.worldWidthMeters - halfW
@@ -87,6 +108,7 @@ public final class TimelineRealityScene {
             let y1: Float = Self.ribbonHeightMeters
 
             ribbonPositions[session.key] = SIMD3<Float>(midX, y1 * 0.5, zPos)
+            sessionBoxes[session.key, default: []].append((SIMD3<Float>(midX, y1 * 0.5, zPos), width))
 
             // Append ribbon quad (front + back) into harness batch
             let base = UInt32(verticesByHarness[session.harness]?.count ?? 0)
@@ -102,7 +124,12 @@ public final class TimelineRealityScene {
             ])
 
             // Render every enabled event, using original text lengths from the replica.
-            for ev in session.events where enabledCategories.contains(ev.category) {
+            var eligibleIndex = 0
+            for ev in session.events {
+                guard enabledCategories.contains(ev.category) else { continue }
+                let shouldDraw = eligibleIndex.isMultiple(of: markerStride)
+                eligibleIndex += 1
+                guard shouldDraw else { continue }
                 let exNorm = Float(min(max(Double(ev.ts - snapshot.windowStart) / span, 0), 1))
                 let ex = exNorm * Self.worldWidthMeters - halfW
                 let bw: Float = 0.004
@@ -119,30 +146,23 @@ public final class TimelineRealityScene {
                 eventIdxByCat[ev.category, default: []].append(contentsOf: [eBase, eBase + 1, eBase + 2, eBase, eBase + 2, eBase + 3])
             }
 
-            // Native visionOS gaze hover + SpatialTapGesture proxy collider per ribbon
-            let hitBox = Entity()
-            hitBox.name = "ribbon:\(session.key)"
-            hitBox.position = SIMD3<Float>(midX, y1 * 0.5, zPos)
-            hitBox.components.set(CollisionComponent(shapes: [.generateBox(width: width, height: y1, depth: 0.015)]))
-            hitBox.components.set(InputTargetComponent(allowedInputTypes: .all))
-            hitBox.components.set(HoverEffectComponent())
-            hitBox.components.set(TimelineSessionComponent(
-                sessionKey: session.key,
-                sessionId: session.id,
-                title: session.title,
-                harness: session.harness
-            ))
-            ribbonsEntity.addChild(hitBox)
-
-            // Highlight outline for currently selected session
-            if session.key == selectedSessionKey {
-                let borderMesh = MeshResource.generateBox(width: width + 0.014, height: y1 + 0.014, depth: 0.004)
-                var mat = UnlitMaterial(color: .white)
-                mat.blending = .transparent(opacity: .init(floatLiteral: 0.35))
-                let highlight = ModelEntity(mesh: borderMesh, materials: [mat])
-                highlight.position = SIMD3<Float>(midX, y1 * 0.5, zPos - 0.003)
-                ribbonsEntity.addChild(highlight)
+            // Keep the physics scene bounded at long ranges. The session list remains complete.
+            if sessionIndex.isMultiple(of: hitTargetStride) {
+                let hitBox = Entity()
+                hitBox.name = "ribbon:\(session.key)"
+                hitBox.position = SIMD3<Float>(midX, y1 * 0.5, zPos)
+                hitBox.components.set(CollisionComponent(shapes: [.generateBox(width: width, height: y1, depth: 0.015)]))
+                hitBox.components.set(InputTargetComponent(allowedInputTypes: .all))
+                hitBox.components.set(HoverEffectComponent())
+                hitBox.components.set(TimelineSessionComponent(
+                    sessionKey: session.key,
+                    sessionId: session.id,
+                    title: session.title,
+                    harness: session.harness
+                ))
+                ribbonsEntity.addChild(hitBox)
             }
+
         }
 
         // Parent/child links use the same packed tethers as the desktop store.
@@ -189,32 +209,72 @@ public final class TimelineRealityScene {
             model.name = "EventBars-\(cat.label)"
             ribbonsEntity.addChild(model)
         }
+        lastSelectionKey = nil
+        selectSession(key: selectedSessionKey)
+        return true
+    }
+
+    public func selectSession(key sessionKey: String?) {
+        guard sessionKey != lastSelectionKey else { return }
+        lastSelectionKey = sessionKey
+        selectionEntity.children.removeAll()
+        guard let sessionKey, let boxes = sessionBoxes[sessionKey] else { return }
+        for box in boxes {
+            let mesh = MeshResource.generateBox(width: box.width + 0.014,
+                                                height: Self.ribbonHeightMeters + 0.014, depth: 0.004)
+            var material = UnlitMaterial(color: .white)
+            material.blending = .transparent(opacity: .init(floatLiteral: 0.35))
+            let highlight = ModelEntity(mesh: mesh, materials: [material])
+            highlight.position = box.position + SIMD3<Float>(0, 0, -0.003)
+            selectionEntity.addChild(highlight)
+        }
+    }
+
+    public func cancelTextRendering() {
+        textRenderTask?.cancel()
+        textRenderTask = nil
+        lastTextRevision = nil
     }
 
     /// Renders a bounded set of complete-text planes perpendicular to the ribbons.
-    public func updateTextPlanes(snapshot: TimelineSnapshot, panels: [TimelineTextPanel]) {
+    public func updateTextPlanes(snapshot: TimelineSnapshot, panels: [TimelineTextPanel], revision: Int) {
+        guard lastTextRevision != revision else { return }
+        lastTextRevision = revision
+        textRenderTask?.cancel()
         textPlanesEntity.children.removeAll()
         guard !panels.isEmpty else { return }
         let span = max(Double(snapshot.windowEnd - snapshot.windowStart), 1.0)
         let width: Float = 0.54
         let font = UIFont.systemFont(ofSize: 0.022)
+        let textWidth = CGFloat(width - 0.04)
+        var textJobs: [(plane: Entity, content: String, y: Float, height: CGFloat)] = []
 
+        let laneBySession = Dictionary(snapshot.sessions.map { ($0.key, $0.zPosition) },
+                                       uniquingKeysWith: { first, _ in first })
         for panel in panels {
-            guard let session = snapshot.sessions.first(where: { $0.key == panel.sessionKey &&
-                $0.events.contains(where: { $0.seq == panel.seq && $0.ts == panel.ts }) }) else { continue }
+            guard let lane = laneBySession[panel.sessionKey] else { continue }
             let x = Float(min(max(Double(panel.ts - snapshot.windowStart) / span, 0), 1))
                 * Self.worldWidthMeters - Self.worldWidthMeters * 0.5
             let content = "\(panel.category.label) #\(panel.seq)\(panel.toolName.map { " · \($0)" } ?? "")\n\(panel.text)"
-            let layout = (content as NSString).boundingRect(
-                with: CGSize(width: CGFloat(width - 0.04), height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [.font: font], context: nil)
-            let height = Float(max(layout.height + 0.08, 0.14))
+            var chunks: [(content: String, height: CGFloat)] = []
+            var remaining = content[...]
+            while !remaining.isEmpty {
+                let end = remaining.index(remaining.startIndex, offsetBy: 1_024, limitedBy: remaining.endIndex)
+                    ?? remaining.endIndex
+                let chunk = String(remaining[..<end])
+                remaining = remaining[end...]
+                let bounds = (chunk as NSString).boundingRect(
+                    with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading],
+                    attributes: [.font: font], context: nil)
+                chunks.append((chunk, bounds.height + 0.015))
+            }
+            let height = Float(max(chunks.reduce(0) { $0 + $1.height } + 0.08, 0.14))
             let rgb = panel.category.rgb
             let borderColor = UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
             let plane = Entity()
             plane.name = "text:\(panel.id)"
-            plane.position = [x, Self.ribbonHeightMeters, laneDepth(session.zPosition, snapshot: snapshot)]
+            plane.position = [x, Self.ribbonHeightMeters, laneDepth(lane, snapshot: snapshot)]
             plane.orientation = simd_quatf(angle: .pi / 2, axis: [0, 1, 0])
 
             let background = ModelEntity(
@@ -236,14 +296,25 @@ public final class TimelineRealityScene {
                 plane.addChild(edge)
             }
 
-            let text = ModelEntity(
-                mesh: .generateText(content, extrusionDepth: 0.0001, font: font,
-                                    containerFrame: CGRect(x: 0, y: 0, width: CGFloat(width - 0.04), height: layout.height + 0.02),
-                                    alignment: .left, lineBreakMode: .byWordWrapping),
-                materials: [UnlitMaterial(color: .white)])
-            text.position = [0.02, -0.04, 0.004]
-            plane.addChild(text)
+            var y: Float = -0.04
+            for chunk in chunks {
+                textJobs.append((plane, chunk.content, y, chunk.height))
+                y -= Float(chunk.height)
+            }
             textPlanesEntity.addChild(plane)
+        }
+        textRenderTask = Task { @MainActor in
+            for job in textJobs {
+                guard !Task.isCancelled else { return }
+                let text = ModelEntity(
+                    mesh: .generateText(job.content, extrusionDepth: 0.0001, font: font,
+                                        containerFrame: CGRect(x: 0, y: 0, width: textWidth, height: job.height),
+                                        alignment: .left, lineBreakMode: .byWordWrapping),
+                    materials: [UnlitMaterial(color: .white)])
+                text.position = [0.02, job.y, 0.004]
+                job.plane.addChild(text)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
         }
     }
 
