@@ -32,9 +32,15 @@ public final class TimelineRealityScene {
     public let rootEntity = Entity()
     public let ribbonsEntity = Entity()
     public let textPlanesEntity = Entity()
+    private let selectionEntity = Entity()
     public let playheadEntity: ModelEntity
     public private(set) var currentSnapshot: TimelineSnapshot?
     public private(set) var ribbonPositions: [String: SIMD3<Float>] = [:]
+    private var sessionBoxes: [String: [(position: SIMD3<Float>, width: Float)]] = [:]
+    private var lastGeometryRevision: Int?
+    private var lastTextRevision: Int?
+    private var lastSelectionKey: String?
+    private static let maxEventMarkers = 12_000
 
     private struct Vertex {
         var position: SIMD3<Float>
@@ -47,6 +53,7 @@ public final class TimelineRealityScene {
         ribbonsEntity.name = "TimelineRibbons"
         rootEntity.addChild(ribbonsEntity)
         rootEntity.addChild(textPlanesEntity)
+        rootEntity.addChild(selectionEntity)
 
         // Glowing vertical playhead bar
         let barMesh = MeshResource.generateBox(width: 0.006, height: 0.34, depth: 1.4, cornerRadius: 0.002)
@@ -58,14 +65,24 @@ public final class TimelineRealityScene {
         rootEntity.addChild(playhead)
     }
 
+    @discardableResult
     public func update(snapshot: TimelineSnapshot, selectedSessionKey: String?,
-                       enabledCategories: Set<TimelineEventCategory> = Set(TimelineEventCategory.allCases)) {
+                       enabledCategories: Set<TimelineEventCategory> = Set(TimelineEventCategory.allCases),
+                       geometryRevision: Int) -> Bool {
+        guard lastGeometryRevision != geometryRevision else {
+            selectSession(key: selectedSessionKey)
+            return false
+        }
+        lastGeometryRevision = geometryRevision
+        lastTextRevision = nil
         self.currentSnapshot = snapshot
         ribbonsEntity.children.removeAll()
         ribbonPositions.removeAll()
+        sessionBoxes.removeAll()
 
         let span = max(Double(snapshot.windowEnd - snapshot.windowStart), 1.0)
         let halfW = Self.worldWidthMeters * 0.5
+        let markerStride = max(1, (snapshot.totalEvents + Self.maxEventMarkers - 1) / Self.maxEventMarkers)
 
         // Group sessions by harness for batched LowLevelMesh per harness color (at most 6 draw calls!)
         var verticesByHarness: [String: [Vertex]] = [:]
@@ -87,6 +104,7 @@ public final class TimelineRealityScene {
             let y1: Float = Self.ribbonHeightMeters
 
             ribbonPositions[session.key] = SIMD3<Float>(midX, y1 * 0.5, zPos)
+            sessionBoxes[session.key, default: []].append((SIMD3<Float>(midX, y1 * 0.5, zPos), width))
 
             // Append ribbon quad (front + back) into harness batch
             let base = UInt32(verticesByHarness[session.harness]?.count ?? 0)
@@ -102,7 +120,12 @@ public final class TimelineRealityScene {
             ])
 
             // Render every enabled event, using original text lengths from the replica.
-            for ev in session.events where enabledCategories.contains(ev.category) {
+            var eligibleIndex = 0
+            for ev in session.events {
+                guard enabledCategories.contains(ev.category) else { continue }
+                let shouldDraw = eligibleIndex.isMultiple(of: markerStride)
+                eligibleIndex += 1
+                guard shouldDraw else { continue }
                 let exNorm = Float(min(max(Double(ev.ts - snapshot.windowStart) / span, 0), 1))
                 let ex = exNorm * Self.worldWidthMeters - halfW
                 let bw: Float = 0.004
@@ -134,15 +157,6 @@ public final class TimelineRealityScene {
             ))
             ribbonsEntity.addChild(hitBox)
 
-            // Highlight outline for currently selected session
-            if session.key == selectedSessionKey {
-                let borderMesh = MeshResource.generateBox(width: width + 0.014, height: y1 + 0.014, depth: 0.004)
-                var mat = UnlitMaterial(color: .white)
-                mat.blending = .transparent(opacity: .init(floatLiteral: 0.35))
-                let highlight = ModelEntity(mesh: borderMesh, materials: [mat])
-                highlight.position = SIMD3<Float>(midX, y1 * 0.5, zPos - 0.003)
-                ribbonsEntity.addChild(highlight)
-            }
         }
 
         // Parent/child links use the same packed tethers as the desktop store.
@@ -189,10 +203,31 @@ public final class TimelineRealityScene {
             model.name = "EventBars-\(cat.label)"
             ribbonsEntity.addChild(model)
         }
+        lastSelectionKey = nil
+        selectSession(key: selectedSessionKey)
+        return true
+    }
+
+    public func selectSession(key sessionKey: String?) {
+        guard sessionKey != lastSelectionKey else { return }
+        lastSelectionKey = sessionKey
+        selectionEntity.children.removeAll()
+        guard let sessionKey, let boxes = sessionBoxes[sessionKey] else { return }
+        for box in boxes {
+            let mesh = MeshResource.generateBox(width: box.width + 0.014,
+                                                height: Self.ribbonHeightMeters + 0.014, depth: 0.004)
+            var material = UnlitMaterial(color: .white)
+            material.blending = .transparent(opacity: .init(floatLiteral: 0.35))
+            let highlight = ModelEntity(mesh: mesh, materials: [material])
+            highlight.position = box.position + SIMD3<Float>(0, 0, -0.003)
+            selectionEntity.addChild(highlight)
+        }
     }
 
     /// Renders a bounded set of complete-text planes perpendicular to the ribbons.
-    public func updateTextPlanes(snapshot: TimelineSnapshot, panels: [TimelineTextPanel]) {
+    public func updateTextPlanes(snapshot: TimelineSnapshot, panels: [TimelineTextPanel], revision: Int) {
+        guard lastTextRevision != revision else { return }
+        lastTextRevision = revision
         textPlanesEntity.children.removeAll()
         guard !panels.isEmpty else { return }
         let span = max(Double(snapshot.windowEnd - snapshot.windowStart), 1.0)

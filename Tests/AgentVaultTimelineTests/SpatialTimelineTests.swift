@@ -118,6 +118,7 @@ final class SpatialTimelineTests: XCTestCase {
         XCTAssertEqual(spatial.playback.windowEnd, now)
         XCTAssertEqual(spatial.playback.normalizedPlayhead, 0.5)
         XCTAssertEqual(spatial.playback.speed, .x300)
+        XCTAssertEqual(spatial.visibleSnapshot.totalEvents, 4)
         spatial.enabledHarnesses = ["codex"]
         spatial.enabledCategories = [.user]
         XCTAssertEqual(spatial.visibleSnapshot.sessions.count, 1)

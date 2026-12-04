@@ -14,9 +14,16 @@ public final class SpatialTimelineModel {
     public private(set) var textRevision = 0
     public private(set) var textViewStatus: String?
     private var textRequestRevision = 0
-    public var enabledCategories = Set(TimelineEventCategory.allCases)
+    public var enabledCategories = Set(TimelineEventCategory.allCases) {
+        didSet { if oldValue != enabledCategories { renderRevision += 1 } }
+    }
     public private(set) var availableHarnesses = HarnessKind.allCases.map(\.rawValue)
-    public var enabledHarnesses = Set(HarnessKind.allCases.map(\.rawValue))
+    public var enabledHarnesses = Set(HarnessKind.allCases.map(\.rawValue)) {
+        didSet { if oldValue != enabledHarnesses { renderRevision += 1 } }
+    }
+    public private(set) var renderRevision = 0
+    @ObservationIgnored private var visibleSnapshotCache: TimelineSnapshot?
+    @ObservationIgnored private var visibleSnapshotCacheRevision = -1
 
     public func registerHarnesses(_ harnesses: [String]) {
         let new = Set(harnesses).subtracting(availableHarnesses)
@@ -90,6 +97,7 @@ public final class SpatialTimelineModel {
             snapshot = result.0
             sparkline = result.1
             revision += 1
+            renderRevision += 1
             isLoading = false
             await refreshTextPanels(db: db, remoteClient: remoteClient)
         } catch {
@@ -109,18 +117,24 @@ public final class SpatialTimelineModel {
         guard textViewEnabled else { return }
 
         let playhead = Int64(playback.playhead)
-        let candidates = visibleSnapshot.sessions.flatMap { session in
-            session.events.filter { enabledCategories.contains($0.category) }.map { event in
-                (session.key, event)
+        let sessions = visibleSnapshot.sessions
+        let categories = enabledCategories
+        let selected = await Task.detached(priority: .utility) {
+            var nearest: [(key: String, event: TimelineEvent, distance: Double)] = []
+            for session in sessions {
+                for event in session.events where categories.contains(event.category) {
+                    let distance = abs(Double(event.ts) - Double(playhead))
+                    if nearest.count == 24, distance > nearest[23].distance { continue }
+                    let index = nearest.firstIndex {
+                        distance < $0.distance || (distance == $0.distance && event.seq < $0.event.seq)
+                    } ?? nearest.count
+                    nearest.insert((session.key, event, distance), at: index)
+                    if nearest.count > 24 { nearest.removeLast() }
+                }
             }
-        }
-        .sorted {
-            let left = abs(Double($0.1.ts - playhead))
-            let right = abs(Double($1.1.ts - playhead))
-            return left == right ? $0.1.seq < $1.1.seq : left < right
-        }
-        .prefix(24)
-        let selected = Array(candidates)
+            return nearest.map { ($0.key, $0.event) }
+        }.value
+        guard request == textRequestRevision, textViewEnabled else { return }
         textViewStatus = selected.isEmpty ? "No events in this window" : "Loading text..."
         guard !selected.isEmpty else { return }
         let requests = Dictionary(grouping: selected, by: { $0.0 })
@@ -221,12 +235,25 @@ public final class SpatialTimelineModel {
     }
 
     public var visibleSnapshot: TimelineSnapshot {
+        let currentRevision = renderRevision
+        if visibleSnapshotCacheRevision == currentRevision, let visibleSnapshotCache {
+            return visibleSnapshotCache
+        }
         let sessions = snapshot.sessions.filter { enabledHarnesses.contains($0.harness) }
         let keys = Set(sessions.map(\.key))
-        return TimelineSnapshot(windowStart: snapshot.windowStart, windowEnd: snapshot.windowEnd,
+        var totalEvents = 0
+        for session in sessions {
+            for event in session.events where enabledCategories.contains(event.category) {
+                totalEvents += 1
+            }
+        }
+        let visible = TimelineSnapshot(windowStart: snapshot.windowStart, windowEnd: snapshot.windowEnd,
             sessions: sessions,
             tethers: snapshot.tethers.filter { keys.contains($0.parentKey) && keys.contains($0.childKey) },
-            totalEvents: sessions.reduce(0) { $0 + $1.events.filter { enabledCategories.contains($0.category) }.count },
+            totalEvents: totalEvents,
             minZ: snapshot.minZ, maxZ: snapshot.maxZ)
+        visibleSnapshotCache = visible
+        visibleSnapshotCacheRevision = currentRevision
+        return visible
     }
 }

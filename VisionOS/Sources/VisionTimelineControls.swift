@@ -196,9 +196,9 @@ struct VisionTimelinePreview: View {
         .onChange(of: state.spatialResetRevision) { _, _ in interaction.reset() }
         .onChange(of: state.timeline.revision) { _, _ in updateGeometry() }
         .onChange(of: state.timeline.enabledCategories) { _, _ in updateGeometry() }
-        .onChange(of: state.timeline.textRevision) { _, _ in updateGeometry() }
+        .onChange(of: state.timeline.textRevision) { _, _ in updateTextPlanes() }
         .onChange(of: state.timeline.enabledHarnesses) { _, _ in updateGeometry() }
-        .onChange(of: state.selectedSpatialSession?.key) { _, _ in updateGeometry() }
+        .onChange(of: state.selectedSpatialSession?.key) { _, key in scene.selectSession(key: key) }
         .task {
             while !Task.isCancelled {
                 if !state.isImmersiveOpen { _ = state.timeline.playback.advanceFrame() }
@@ -230,10 +230,19 @@ struct VisionTimelinePreview: View {
     private func updateGeometry() {
         guard !interaction.isManipulating else { pendingGeometryUpdate = true; return }
         pendingGeometryUpdate = false
-        scene.update(snapshot: state.timeline.visibleSnapshot,
+        let snapshot = state.timeline.visibleSnapshot
+        let geometryChanged = scene.update(snapshot: snapshot,
             selectedSessionKey: state.selectedSpatialSession?.key,
-            enabledCategories: state.timeline.enabledCategories)
-        scene.updateTextPlanes(snapshot: state.timeline.visibleSnapshot, panels: state.timeline.textPanels)
-        interaction.registerTargets(in: scene.rootEntity)
+            enabledCategories: state.timeline.enabledCategories,
+            geometryRevision: state.timeline.renderRevision)
+        scene.updateTextPlanes(snapshot: snapshot,
+                               panels: state.timeline.textPanels, revision: state.timeline.textRevision)
+        if geometryChanged { interaction.registerTargets(in: scene.rootEntity) }
+    }
+
+    private func updateTextPlanes() {
+        guard let snapshot = scene.currentSnapshot else { return }
+        scene.updateTextPlanes(snapshot: snapshot,
+                               panels: state.timeline.textPanels, revision: state.timeline.textRevision)
     }
 }

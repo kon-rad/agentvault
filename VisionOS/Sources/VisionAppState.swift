@@ -337,6 +337,9 @@ public final class VisionAppState: ObservableObject {
             // Initialize the six-hour window from the actual cached data first.
             await timeline.reload(db: db, harness: "all", remoteClient: remoteClient)
             guard fetchRemote, let client = remoteClient else { return }
+            // The 30-day replica and event-ID delta sync already cover preset windows.
+            // Historical custom windows still need explicit backfill.
+            guard timeline.isCustomWindow || lastDeltaTs == 0 else { return }
             let start = timeline.playback.windowStart
             let end = timeline.playback.windowEnd
             let database = db

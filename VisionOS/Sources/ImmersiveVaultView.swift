@@ -65,9 +65,9 @@ struct ImmersiveVaultView: View {
         }
         .onChange(of: state.timeline.revision) { _, _ in updateTimelineGeometry() }
         .onChange(of: state.timeline.enabledCategories) { _, _ in updateTimelineGeometry() }
-        .onChange(of: state.timeline.textRevision) { _, _ in updateTimelineGeometry() }
+        .onChange(of: state.timeline.textRevision) { _, _ in updateTimelineTextPlanes() }
         .onChange(of: state.timeline.enabledHarnesses) { _, _ in updateTimelineGeometry() }
-        .onChange(of: state.selectedSpatialSession?.key) { _, _ in updateTimelineGeometry() }
+        .onChange(of: state.selectedSpatialSession?.key) { _, key in timelineScene.selectSession(key: key) }
         .onChange(of: state.syncRevision) { _, _ in
             loadSpatialScenes()
         }
@@ -120,12 +120,21 @@ struct ImmersiveVaultView: View {
             return
         }
         pendingGeometryUpdate = false
-        timelineScene.update(snapshot: state.timeline.visibleSnapshot,
+        let snapshot = state.timeline.visibleSnapshot
+        let geometryChanged = timelineScene.update(snapshot: snapshot,
             selectedSessionKey: state.selectedSpatialSession?.key,
-            enabledCategories: state.timeline.enabledCategories)
+            enabledCategories: state.timeline.enabledCategories,
+            geometryRevision: state.timeline.renderRevision)
         timelineScene.updatePlayhead(normalized: playback.normalizedPlayhead)
-        timelineScene.updateTextPlanes(snapshot: state.timeline.visibleSnapshot, panels: state.timeline.textPanels)
-        interaction.registerTargets(in: timelineScene.rootEntity)
+        timelineScene.updateTextPlanes(snapshot: snapshot,
+                                       panels: state.timeline.textPanels, revision: state.timeline.textRevision)
+        if geometryChanged { interaction.registerTargets(in: timelineScene.rootEntity) }
+    }
+
+    private func updateTimelineTextPlanes() {
+        guard let snapshot = timelineScene.currentSnapshot else { return }
+        timelineScene.updateTextPlanes(snapshot: snapshot,
+                                       panels: state.timeline.textPanels, revision: state.timeline.textRevision)
     }
 
     private func scheduleTranscript(_ key: String) {

@@ -176,11 +176,11 @@ public final class TimelineStore: Sendable {
                     """
                 eventArgs = [start, clampedEnd]
             }
-            let eventRows = try Row.fetchAll(db, sql: eventSQL, arguments: StatementArguments(eventArgs))
+            let eventCursor = try Row.fetchCursor(db, sql: eventSQL, arguments: StatementArguments(eventArgs))
 
             var eventsBySession: [String: [TimelineEvent]] = [:]
             eventsBySession.reserveCapacity(sessionRows.count)
-            for row in eventRows {
+            while let row = try eventCursor.next() {
                 let sKey: String = row["session_key"]
                 guard sessionKeySet.contains(sKey) else { continue }
                 let seq: Int = row["seq"]
