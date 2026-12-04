@@ -42,7 +42,7 @@ struct VisionSessionTextColumn: View {
                     .buttonStyle(.bordered)
             }
             HStack(spacing: 12) {
-                Label("Grab and drag", systemImage: "hand.point.up.left.fill")
+                Label("3D: grab blue rail above · two hands to tilt", systemImage: "hand.point.up.left.fill")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
                     .background(.blue.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))

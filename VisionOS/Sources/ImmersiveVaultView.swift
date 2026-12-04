@@ -3,6 +3,8 @@ import RealityKit
 import AgentVaultCore
 import AgentVaultTimeline
 
+private struct SessionColumnGrabTarget: Component, Sendable {}
+
 /// Room-scale archive with gaze-targeted system manipulation and stable floating controls.
 struct ImmersiveVaultView: View {
     @Environment(\.openWindow) private var openWindow
@@ -16,6 +18,9 @@ struct ImmersiveVaultView: View {
     @StateObject private var interaction = NativeSpatialInteractionController()
     @State private var pendingGeometryUpdate = false
     @State private var columnOffset = SIMD3<Float>.zero
+    @State private var columnRotation = simd_quatf(angle: .pi / 12, axis: [0, 1, 0])
+    @State private var columnDragStart: SIMD3<Float>?
+    @State private var columnRotationStart: simd_quatf?
 
     var body: some View {
         RealityView { content, attachments in
@@ -39,6 +44,14 @@ struct ImmersiveVaultView: View {
             }
             if let column = attachments.entity(for: "session-text-column") {
                 worldRoot.addChild(column)
+                let rail = ModelEntity(mesh: .generateBox(width: 0.5, height: 0.025, depth: 0.035),
+                                       materials: [UnlitMaterial(color: .init(red: 0.25, green: 0.68, blue: 1, alpha: 1))])
+                rail.name = "SessionColumn3DGrabRail"
+                rail.components.set(CollisionComponent(shapes: [.generateBox(width: 0.54, height: 0.08, depth: 0.09)]))
+                rail.components.set(InputTargetComponent(allowedInputTypes: .all))
+                rail.components.set(HoverEffectComponent())
+                rail.components.set(SessionColumnGrabTarget())
+                column.addChild(rail)
                 column.isEnabled = false
             }
         } update: { content, attachments in
@@ -53,10 +66,11 @@ struct ImmersiveVaultView: View {
                     column.isEnabled = true
                     let anchor = timelineScene.ribbonPositions[session.key] ?? SIMD3<Float>(0, 0, 0)
                     let height = column.visualBounds(relativeTo: column).extents.y
+                    column.findEntity(named: "SessionColumn3DGrabRail")?.position = [0, 0.55, 0.025]
                     column.position = [anchor.x - 0.35 + columnOffset.x,
                                        TimelineRealityScene.ribbonHeightMeters - height * 0.5 + columnOffset.y,
                                        max(anchor.z + 0.75, 0.35) + columnOffset.z]
-                    column.orientation = simd_quatf(angle: .pi / 12, axis: [0, 1, 0])
+                    column.orientation = columnRotation
                 } else {
                     column.isEnabled = false
                 }
@@ -83,6 +97,25 @@ struct ImmersiveVaultView: View {
             }
         }
         .gesture(SpatialTapGesture().targetedToEntity(where: .has(ArchiveNavigationTarget.self)).onEnded { handleSpatialTap($0) })
+        .simultaneousGesture(DragGesture(minimumDistance: 3)
+            .targetedToEntity(where: .has(SessionColumnGrabTarget.self))
+            .onChanged { value in
+                if columnDragStart == nil { columnDragStart = columnOffset }
+                let movement = value.convert(value.translation3D, from: .local, to: worldRoot)
+                columnOffset = (columnDragStart ?? .zero) + movement
+            }
+            .onEnded { _ in columnDragStart = nil })
+        .simultaneousGesture(RotateGesture3D()
+            .targetedToEntity(where: .has(SessionColumnGrabTarget.self))
+            .onChanged { value in
+                if columnRotationStart == nil { columnRotationStart = columnRotation }
+                let rotation = value.rotation
+                let axis = SIMD3<Float>(-Float(rotation.axis.x), Float(rotation.axis.y), -Float(rotation.axis.z))
+                let worldDelta = simd_quatf(angle: Float(rotation.angle.radians), axis: axis)
+                let parentRotation = worldRoot.orientation(relativeTo: nil)
+                columnRotation = parentRotation.inverse * worldDelta * parentRotation * (columnRotationStart ?? columnRotation)
+            }
+            .onEnded { _ in columnRotationStart = nil })
         .modifier(TargetedArchiveGestures(controller: interaction))
         .onChange(of: interaction.isManipulating) { _, active in
             if !active && pendingGeometryUpdate { updateTimelineGeometry() }
@@ -105,6 +138,9 @@ struct ImmersiveVaultView: View {
         .onChange(of: state.timeline.enabledHarnesses) { _, _ in updateTimelineGeometry() }
         .onChange(of: state.selectedSpatialSession?.key) { _, key in
             columnOffset = .zero
+            columnRotation = simd_quatf(angle: .pi / 12, axis: [0, 1, 0])
+            columnDragStart = nil
+            columnRotationStart = nil
             timelineScene.selectSession(key: key)
         }
         .onChange(of: state.syncRevision) { _, _ in
