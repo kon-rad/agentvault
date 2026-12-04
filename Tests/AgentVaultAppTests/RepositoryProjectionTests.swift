@@ -1,8 +1,7 @@
-import AgentVaultCore
-import AppKit
+@testable import AgentVaultCore
+import CoreGraphics
 import simd
 import XCTest
-@testable import AgentVaultApp
 
 final class RepositoryProjectionTests: XCTestCase {
     func testNamesPagesAndTheirAttachmentShareWorldCoordinatesThroughOrbit() {

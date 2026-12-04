@@ -1,8 +1,7 @@
-import AppKit
+import CoreGraphics
 import XCTest
-import AgentVaultCore
+@testable import AgentVaultCore
 import simd
-@testable import AgentVaultApp
 
 final class RepositoryTreeLayoutTests: XCTestCase {
     typealias Point = SIMD3<Double>
@@ -15,6 +14,23 @@ final class RepositoryTreeLayoutTests: XCTestCase {
                                     expanded: folders.subtracting(collapsed), rootWidth: 120,
                                     yaw: yaw, pitch: pitch,
                                     labelWidth: { max(60, 18 + 8 * Double($0.count)) })
+    }
+
+    func testSharedSurfaceBuilderKeepsFileNameAndPageAttachedToTheSameRailTick() throws {
+        let result = tree([.init(path: "Sources", kind: .folder),
+                           .init(path: "Sources/Main.swift", kind: .file, lineCount: 60),
+                           .init(path: "image.png", kind: .file)])
+        let surfaces = result.surfaces(rootName: "Demo", rootWidth: 120, collapsed: [], yaw: 0.34, pitch: 0.45)
+        XCTAssertEqual(surfaces.first?.kind, .root)
+        XCTAssertEqual(surfaces.first?.title, "Demo")
+        XCTAssertEqual(surfaces.first { $0.kind == .folderName }?.title, "▾ Sources")
+        XCTAssertEqual(surfaces.first { $0.kind == .unavailable }?.path, "image.png")
+        let name = try XCTUnwrap(surfaces.first { $0.kind == .fileName && $0.title == "Main.swift" }?.geometry)
+        let page = try XCTUnwrap(surfaces.first { $0.kind == .page && $0.path == "Sources/Main.swift" }?.geometry)
+        let tick = try XCTUnwrap(result.plates.first { $0.entry.path == "Sources/Main.swift" }?.center)
+        XCTAssertLessThan(simd_distance(name.center - name.right * (name.width / 2) + name.down * (name.height / 2), tick), 1e-8)
+        XCTAssertLessThan(simd_distance(page.center - page.down * (page.height / 2), tick), 1e-8)
+        XCTAssertEqual(page.height / page.width, 11 / 8.5, accuracy: 1e-8)
     }
 
     private func onSegment(_ point: Point, _ line: RepositoryTreeLayout.Segment) -> Bool {

@@ -1,0 +1,498 @@
+import AgentVaultCore
+import RealityKit
+import SwiftUI
+import UIKit
+
+/// A windowed RealityKit scene. Direct children are paged for very broad folders;
+/// nested branches expand automatically while their complete sibling groups fit.
+struct VisionRepositoryScene: View {
+    let snapshot: RepositorySnapshot
+    let rootName: String
+    let selectedPath: String?
+    let onSelect: (String) -> Void
+
+    @StateObject private var scene = RepositoryRealityModel()
+    @State private var scope = ""
+    @State private var page = 0
+    @State private var picked: String?
+    @State private var dragStart: SIMD2<Float>?
+    @PhysicalMetric(from: .meters) private var pointsPerMeter: CGFloat = 1
+
+    private struct Request: Hashable {
+        let source: UUID
+        let date: Date
+        let title: String
+        let scope: String
+        let page: Int
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if !scope.isEmpty {
+                HStack {
+                    Button("Up", systemImage: "arrow.up") {
+                        scope = RepositoryDirectoryPage.parent(of: scope)
+                        page = 0
+                    }
+                    Text(scope).font(.caption).lineLimit(1).truncationMode(.head)
+                    Spacer()
+                }
+            }
+            GeometryReader { geometry in
+                RealityView { content in
+                    content.add(scene.placement)
+                } update: { _ in
+                    scene.setViewport(SIMD2(Float(geometry.size.width / pointsPerMeter),
+                                            Float(geometry.size.height / pointsPerMeter)))
+                }
+                .contentShape(Rectangle())
+                .gesture(SpatialTapGesture().targetedToAnyEntity().onEnded { tap in
+                    guard !scene.loading else { return }
+                    let point = tap.convert(tap.location3D, from: .local, to: scene.tree)
+                    if let path = scene.pick(point) {
+                        picked = path
+                        scene.highlight(path)
+                        onSelect(path)
+                    }
+                })
+                .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { drag in
+                    let start = dragStart ?? scene.angles
+                    dragStart = start
+                    scene.orbit(start + SIMD2(Float(drag.translation.width) * 0.008,
+                                              Float(drag.translation.height) * 0.008))
+                }.onEnded { _ in dragStart = nil })
+                .overlay {
+                    if scene.loading { ProgressView("Building repository tree…") }
+                    else if let message = scene.error { Text(message).font(.caption).padding().glassBackgroundEffect() }
+                }
+            }
+            HStack {
+                Button("Fit", systemImage: "viewfinder") { scene.fit() }
+                Button { scene.zoom(by: 0.7) } label: { Image(systemName: "minus.magnifyingglass") }
+                    .accessibilityLabel("Zoom out")
+                Button { scene.zoom(by: 1.4) } label: { Image(systemName: "plus.magnifyingglass") }
+                    .accessibilityLabel("Zoom in")
+                if let path = selectedPath, scene.isFolder(path), path != scope {
+                    Button("Open folder") { scope = path; page = 0 }
+                }
+                if scene.pages > 1 {
+                    Button { page = max(0, page - 1) } label: { Image(systemName: "chevron.left") }
+                        .disabled(page == 0).accessibilityLabel("Previous entries")
+                    Text("\(min(page + 1, scene.pages)) / \(scene.pages)").font(.caption.monospacedDigit())
+                    Button { page = min(scene.pages - 1, page + 1) } label: { Image(systemName: "chevron.right") }
+                        .disabled(page >= scene.pages - 1).accessibilityLabel("Next entries")
+                }
+            }
+            .controlSize(.small)
+            if scene.visibleCount < snapshot.entries.count && !scene.loading {
+                Text("\(scene.visibleCount.formatted()) of \(snapshot.entries.count.formatted()) entries · Open a folder or find a path to explore further")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: Request(source: snapshot.sourceID, date: snapshot.indexedAt, title: rootName, scope: scope, page: page)) {
+            await scene.load(snapshot, title: rootName, scope: scope, page: page)
+            guard !Task.isCancelled else { return }
+            if let path = selectedPath { scene.highlight(path) }
+        }
+        .onChange(of: snapshot.sourceID) { scope = ""; page = 0; picked = nil }
+        .onChange(of: selectedPath) {
+            guard let path = selectedPath else { scene.highlight(nil); picked = nil; return }
+            guard picked != path else { picked = nil; return }
+            if !scene.focus(path) {
+                if let targetPage = scene.pageContaining(path) {
+                    scope = RepositoryDirectoryPage.parent(of: path)
+                    page = targetPage
+                    scene.focusAfterLoad = path
+                }
+            }
+        }
+    }
+}
+
+private struct RepositoryDirectoryPage {
+    static let limit = 512
+    let children: [String: [RepositoryEntry]]
+    let entries: [RepositoryEntry]
+    let pages: Int
+
+    static func parent(of path: String) -> String {
+        path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
+    }
+
+    init(index: [String: [RepositoryEntry]], scope: String, page: Int) {
+        let immediate = index[scope] ?? []
+        pages = max(1, (immediate.count + Self.limit - 1) / Self.limit)
+        let start = min(max(0, page), pages - 1) * Self.limit
+        let roots = Array(immediate[start..<min(start + Self.limit, immediate.count)])
+        var groups = ["": roots]
+        var visible = roots
+        var cursor = 0
+        while cursor < visible.count {
+            let entry = visible[cursor]
+            cursor += 1
+            guard entry.kind == .folder, let nested = index[entry.path],
+                  nested.count <= Self.limit - visible.count else { continue }
+            groups[entry.path] = nested
+            visible.append(contentsOf: nested)
+        }
+        children = groups
+        entries = visible
+    }
+}
+
+/// Batches all pages and trunk segments, and packs labels into texture atlases. A single
+/// static triangle collider gives exact picks on the skewed nameplates and page faces.
+@MainActor
+private final class RepositoryRealityModel: ObservableObject {
+    @Published private(set) var loading = true
+    @Published private(set) var error: String?
+    @Published private(set) var visibleCount = 0
+    @Published private(set) var pages = 1
+    let placement = Entity()
+    let tree = Entity()
+    private let content = Entity()
+    private let selection = Entity()
+    private var index: [String: [RepositoryEntry]] = [:]
+    private var indexedSource: UUID?
+    private var indexedDate: Date?
+    private var faces: [RepositoryFace3D] = []
+    private var bounds = BoundingBox()
+    private var viewport = SIMD2<Float>(0.48, 0.32)
+    private var framing = BoundingBox()
+    private var zoomFactor: Float = 1
+    private(set) var angles = SIMD2<Float>.zero
+    var focusAfterLoad: String?
+
+    init() {
+        placement.addChild(tree)
+        tree.addChild(content)
+        tree.addChild(selection)
+    }
+
+    func load(_ snapshot: RepositorySnapshot, title: String, scope: String, page: Int) async {
+        loading = true
+        error = nil
+        do {
+            if indexedSource != snapshot.sourceID || indexedDate != snapshot.indexedAt {
+                let worker = Task.detached(priority: .userInitiated) {
+                    var groups: [String: [RepositoryEntry]] = [:]
+                    for (i, entry) in snapshot.entries.enumerated() {
+                        if i.isMultiple(of: 512) { try Task.checkCancellation() }
+                        groups[entry.parentPath, default: []].append(entry)
+                    }
+                    for key in Array(groups.keys) {
+                        try Task.checkCancellation()
+                        groups[key]?.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
+                    }
+                    return groups
+                }
+                let groups = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                try Task.checkCancellation()
+                index = groups
+                indexedSource = snapshot.sourceID
+                indexedDate = snapshot.indexedAt
+            }
+            let chunk = RepositoryDirectoryPage(index: index, scope: scope, page: page)
+            let name = scope.isEmpty ? title : String(scope.split(separator: "/").last ?? "")
+            let expanded = Set(chunk.entries.lazy.filter { $0.kind == .folder }.map(\.path))
+            let collapsed = expanded.filter { (index[$0]?.isEmpty == false) && chunk.children[$0] == nil }
+            let rootWidth = RepositoryTreeLayout.labelWidth(name)
+            let seed = RepositoryTreeLayout(children: chunk.children, expanded: expanded.subtracting(collapsed),
+                                            rootWidth: rootWidth, seedOnly: true)
+            let angle = RepositoryProjection.overview(seed.plates)
+            let layout = RepositoryTreeLayout(children: chunk.children, expanded: expanded.subtracting(collapsed),
+                                              rootWidth: rootWidth, yaw: angle.yaw, pitch: angle.pitch)
+            let camera = RepositoryProjection(yaw: angle.yaw, pitch: angle.pitch)
+            let surfaces = layout.surfaces(rootName: name, rootWidth: rootWidth, collapsed: collapsed,
+                                           yaw: angle.yaw, pitch: angle.pitch)
+            let geometry = surfaces.map { RepositoryFace3D($0, camera: camera) }
+            let group = Entity()
+            var lines = RepositoryMeshBatch()
+            // A folder's connecting wire crosses its nameplate in world space. Leave an
+            // opening at that joint so depth-tested wire triangles cannot strike through text.
+            let folderFaces = surfaces.filter { $0.kind == .folderName }
+            for segment in layout.lines {
+                let a = segment.start, b = segment.end
+                let direction = simd_normalize(b - a)
+                let radius: Float = segment.fileRailFor == nil ? 0.0008 : 0.0013
+                func drawWire(_ from: SIMD3<Double>, _ to: SIMD3<Double>) {
+                    lines.addLine(RepositoryFace3D.position(from, in: camera),
+                                  RepositoryFace3D.position(to, in: camera), radius: radius)
+                }
+                if segment.fileRailFor == nil, a.y == b.y,
+                   let folder = folderFaces.first(where: {
+                       let offset = $0.geometry.center - a
+                       let t = simd_dot(offset, direction)
+                       return t > 0 && t < simd_length(b - a) && simd_length_squared(offset - t * direction) < 1e-6
+                   }) {
+                    let face = folder.geometry.projected(by: camera)
+                    let local = face.transform.inverted()
+                    let center = folder.geometry.center
+                    let p = camera.position(center).applying(local)
+                    let q = camera.position(center + direction).applying(local)
+                    let gap = min((face.rect.width / 2) / max(1e-6, abs(q.x - p.x)),
+                                  (face.rect.height / 2) / max(1e-6, abs(q.y - p.y)))
+                    drawWire(a, center - direction * min(gap, simd_length(center - a)))
+                    drawWire(center + direction * min(gap, simd_length(b - center)), b)
+                } else {
+                    drawWire(a, b)
+                }
+            }
+            try lines.addModel(to: group, material: UnlitMaterial(color: UIColor(white: 0.72, alpha: 1)))
+            var sheets = RepositoryMeshBatch()
+            for face in geometry where face.title == nil { sheets.addQuad(face.corners) }
+            var paper = UnlitMaterial(color: UIColor(red: 0.70, green: 0.82, blue: 0.92, alpha: 1))
+            paper.blending = .transparent(opacity: .init(floatLiteral: 0.70))
+            paper.faceCulling = .none
+            try sheets.addModel(to: group, material: paper)
+            try RepositoryLabelAtlas.add(geometry.filter { $0.title != nil }, to: group)
+            var hitMesh = RepositoryMeshBatch()
+            for face in geometry where face.path != nil {
+                hitMesh.addQuad(face.corners)
+                hitMesh.addQuad(Array(face.corners.reversed()))
+            }
+            if !hitMesh.positions.isEmpty {
+                let shape = try await ShapeResource.generateStaticMesh(positions: hitMesh.positions,
+                                                                        faceIndices: hitMesh.indices.map(UInt16.init))
+                group.components.set(CollisionComponent(shapes: [shape], mode: .default, filter: .init(group: [], mask: [])))
+                group.components.set(InputTargetComponent())
+            }
+            try Task.checkCancellation()
+            content.children.removeAll()
+            selection.children.removeAll()
+            content.addChild(group)
+            faces = geometry
+            bounds = group.visualBounds(relativeTo: content)
+            visibleCount = chunk.entries.count
+            pages = chunk.pages
+            fit()
+            if let path = focusAfterLoad { _ = focus(path); focusAfterLoad = nil }
+            loading = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            content.children.removeAll()
+            selection.children.removeAll()
+            faces = []
+            visibleCount = 0
+            pages = 1
+            self.error = error.localizedDescription
+            loading = false
+        }
+    }
+
+    func isFolder(_ path: String) -> Bool {
+        index[RepositoryDirectoryPage.parent(of: path)]?.contains { $0.path == path && $0.kind == .folder } == true
+    }
+
+    func pageContaining(_ path: String) -> Int? {
+        index[RepositoryDirectoryPage.parent(of: path)]?.firstIndex { $0.path == path }.map { $0 / RepositoryDirectoryPage.limit }
+    }
+
+    func setViewport(_ size: SIMD2<Float>) {
+        guard size.x > 0.02, size.y > 0.02, size != viewport else { return }
+        viewport = size
+        updatePose()
+    }
+
+    func fit() {
+        framing = bounds
+        angles = .zero
+        zoomFactor = 1
+        updatePose()
+    }
+
+    func zoom(by factor: Float) {
+        zoomFactor = min(24, max(0.15, zoomFactor * factor))
+        updatePose()
+    }
+
+    func orbit(_ value: SIMD2<Float>) {
+        angles = SIMD2(value.x, min(1.3, max(-1.3, value.y)))
+        updatePose()
+    }
+
+    private func updatePose() {
+        let size = framing.extents
+        let scale = min(viewport.x / max(0.001, size.x), viewport.y / max(0.001, size.y)) * 0.83 * zoomFactor
+        let yaw = simd_quatf(angle: angles.x, axis: [0, 1, 0])
+        let pitch = simd_quatf(angle: angles.y, axis: [1, 0, 0])
+        placement.orientation = pitch * yaw
+        placement.scale = SIMD3(repeating: scale)
+        tree.position = -framing.center
+    }
+
+    func pick(_ point: SIMD3<Float>) -> String? {
+        faces.lazy.filter { $0.path != nil }.compactMap { face in
+            face.distanceFromPlane(at: point).map { (face.path!, $0) }
+        }.min { $0.1 < $1.1 }?.0
+    }
+
+    @discardableResult
+    func focus(_ path: String) -> Bool {
+        let matching = faces.filter { $0.path == path }
+        guard let first = matching.first else { return false }
+        framing = BoundingBox(min: first.corners[0], max: first.corners[0])
+        for face in matching { for vertex in face.corners { framing.formUnion(vertex) } }
+        angles = .zero
+        zoomFactor = 0.88
+        updatePose()
+        highlight(path)
+        return true
+    }
+
+    func highlight(_ path: String?) {
+        selection.children.removeAll()
+        guard let path else { return }
+        var border = RepositoryMeshBatch()
+        for face in faces where face.path == path {
+            for i in 0..<4 { border.addLine(face.corners[i], face.corners[(i + 1) % 4], radius: 0.0014) }
+        }
+        try? border.addModel(to: selection, material: UnlitMaterial(color: .systemYellow))
+    }
+}
+
+private struct RepositoryFace3D {
+    let path: String?
+    let title: String?
+    let folder: Bool
+    let width: Double
+    /// Top-left, bottom-left, bottom-right, top-right, in model-space meters.
+    let corners: [SIMD3<Float>]
+
+    static func position(_ point: SIMD3<Double>, in camera: RepositoryProjection) -> SIMD3<Float> {
+        let p = camera.position(point)
+        return SIMD3(Float(p.x), Float(-p.y), Float(simd_dot(point, camera.towardViewer))) * 0.001
+    }
+
+    init(_ surface: RepositorySurface, camera: RepositoryProjection) {
+        path = surface.path
+        title = surface.title
+        folder = surface.kind == .root || surface.kind == .folderName
+        width = surface.geometry.width
+        let g = surface.geometry
+        let across = g.right * (g.width / 2)
+        let down = g.down * (g.height / 2)
+        corners = [g.center - across - down, g.center - across + down,
+                   g.center + across + down, g.center + across - down].map { Self.position($0, in: camera) }
+    }
+
+    func distanceFromPlane(at point: SIMD3<Float>) -> Float? {
+        let a = corners[3] - corners[0], b = corners[1] - corners[0]
+        let v = point - corners[0]
+        let aa = simd_dot(a, a), ab = simd_dot(a, b), bb = simd_dot(b, b)
+        let av = simd_dot(a, v), bv = simd_dot(b, v)
+        let det = aa * bb - ab * ab
+        guard det > Float.leastNormalMagnitude else { return nil }
+        let u = (av * bb - bv * ab) / det, w = (bv * aa - av * ab) / det
+        guard (-0.001...1.001).contains(u), (-0.001...1.001).contains(w) else { return nil }
+        return simd_length(v - a * u - b * w)
+    }
+}
+
+private struct RepositoryMeshBatch {
+    var positions = [SIMD3<Float>]()
+    var indices = [UInt32]()
+    var uv = [SIMD2<Float>]()
+
+    mutating func addQuad(_ points: [SIMD3<Float>], uv coordinates: [SIMD2<Float>] = []) {
+        let start = UInt32(positions.count)
+        positions += points
+        indices += [start, start + 1, start + 2, start, start + 2, start + 3]
+        uv += coordinates
+    }
+
+    /// A square tube remains visible when a horizontal rail turns edge-on.
+    mutating func addLine(_ a: SIMD3<Float>, _ b: SIMD3<Float>, radius: Float) {
+        let d = b - a
+        guard simd_length_squared(d) > 1e-14 else { return }
+        let unit = simd_normalize(d)
+        let reference: SIMD3<Float> = abs(unit.y) < 0.8 ? [0, 1, 0] : [1, 0, 0]
+        let x = simd_normalize(simd_cross(unit, reference)) * radius
+        let y = simd_cross(unit, x)
+        let corners = [x + y, -x + y, -x - y, x - y]
+        for i in 0..<4 {
+            let c = corners[i], e = corners[(i + 1) % 4]
+            addQuad([a + c, a + e, b + e, b + c])
+        }
+    }
+
+    @MainActor
+    func addModel(to entity: Entity, material: UnlitMaterial) throws {
+        guard !positions.isEmpty else { return }
+        var mesh = MeshDescriptor()
+        mesh.positions = MeshBuffers.Positions(positions)
+        mesh.primitives = .triangles(indices)
+        if !uv.isEmpty { mesh.textureCoordinates = MeshBuffers.TextureCoordinates(uv) }
+        let model = ModelEntity(mesh: try MeshResource.generate(from: [mesh]), materials: [material])
+        entity.addChild(model)
+    }
+}
+
+@MainActor
+private enum RepositoryLabelAtlas {
+    private struct Tile {
+        let face: RepositoryFace3D
+        let rect: CGRect
+    }
+
+    static func add(_ faces: [RepositoryFace3D], to entity: Entity) throws {
+        let atlasWidth = 2048
+        let rowHeight = 44
+        var x = 0, y = 0
+        var tiles = [Tile]()
+        func finish() throws {
+            guard !tiles.isEmpty else { return }
+            let size = CGSize(width: atlasWidth, height: y + rowHeight)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+                for tile in tiles {
+                    let color: UIColor = tile.face.folder
+                        ? UIColor(red: 0.52, green: 0.31, blue: 0.12, alpha: 0.94)
+                        : UIColor(red: 0.15, green: 0.31, blue: 0.49, alpha: 0.94)
+                    renderer.cgContext.setFillColor(color.cgColor)
+                    renderer.cgContext.fill(tile.rect.insetBy(dx: -1, dy: -1))
+                    let title = (tile.face.title ?? "") as NSString
+                    var attributes: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .medium), .foregroundColor: UIColor.white
+                    ]
+                    var measured = title.size(withAttributes: attributes)
+                    if measured.width > tile.rect.width - 8 {
+                        let factor = (tile.rect.width - 8) / measured.width
+                        attributes[.font] = UIFont.monospacedSystemFont(ofSize: 24 * factor, weight: .medium)
+                        measured = title.size(withAttributes: attributes)
+                    }
+                    title.draw(at: CGPoint(x: tile.rect.midX - measured.width / 2,
+                                           y: tile.rect.midY - measured.height / 2), withAttributes: attributes)
+                }
+            }
+            guard let cgImage = image.cgImage else { throw CocoaError(.coderInvalidValue) }
+            let texture = try TextureResource.generate(from: cgImage, options: .init(semantic: .color))
+            var material = UnlitMaterial()
+            material.color = .init(tint: .white, texture: .init(texture))
+            material.blending = .transparent(opacity: .init(floatLiteral: 1))
+            var mesh = RepositoryMeshBatch()
+            for tile in tiles {
+                let r = tile.rect
+                let l = Float(r.minX / size.width), h = Float(r.maxX / size.width)
+                let t = Float(1 - r.minY / size.height), b = Float(1 - r.maxY / size.height)
+                let uv: [SIMD2<Float>] = [[l,t], [l,b], [h,b], [h,t]]
+                mesh.addQuad(tile.face.corners, uv: uv)
+                mesh.addQuad(Array(tile.face.corners.reversed()), uv: uv)
+            }
+            try mesh.addModel(to: entity, material: material)
+            tiles.removeAll(keepingCapacity: true)
+            x = 0
+            y = 0
+        }
+
+        for face in faces {
+            let width = min(atlasWidth - 4, max(20, Int(ceil(face.width * 2))))
+            if x + width + 4 > atlasWidth { x = 0; y += rowHeight }
+            if y + rowHeight > 2048 { try finish() }
+            tiles.append(Tile(face: face, rect: CGRect(x: x + 2, y: y + 2, width: width, height: rowHeight - 4)))
+            x += width + 4
+        }
+        try finish()
+    }
+}

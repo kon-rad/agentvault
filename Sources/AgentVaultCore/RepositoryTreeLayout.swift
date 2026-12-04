@@ -1,26 +1,26 @@
-import AgentVaultCore
+import CoreGraphics
 import Foundation
 import simd
 
-struct RepositoryTreeLayout {
-    typealias Point = SIMD3<Double>
+public struct RepositoryTreeLayout: Sendable {
+    public typealias Point = SIMD3<Double>
 
-    struct Plate {
-        let entry: RepositoryEntry
-        let center: Point
-        let direction: Point
-        let width: Double
-        let pageHeight: Double
+    public struct Plate: Sendable {
+        public let entry: RepositoryEntry
+        public let center: Point
+        public let direction: Point
+        public let width: Double
+        public let pageHeight: Double
     }
 
-    struct Segment {
-        let start: Point
-        let end: Point
-        var fileRailFor: String? = nil
+    public struct Segment: Sendable {
+        public let start: Point
+        public let end: Point
+        public internal(set) var fileRailFor: String? = nil
     }
 
-    var plates: [Plate] = []
-    var lines: [Segment] = []
+    public private(set) var plates: [Plate] = []
+    public private(set) var lines: [Segment] = []
     static let rowPitch = 36.0
     static let pageWidth = 20.0
     static let minimumArm = 78.0
@@ -35,8 +35,9 @@ struct RepositoryTreeLayout {
         return reference * (2 + 2 * ((pages - 2) / pages))
     }
 
-    init(children: [String: [RepositoryEntry]], expanded: Set<String>, rootWidth: Double = 100,
-         yaw: Double = 0.1, pitch: Double = 0.28, seedOnly: Bool = false, labelWidth: (String) -> Double) {
+    public init(children: [String: [RepositoryEntry]], expanded: Set<String>, rootWidth: Double = 100,
+                yaw: Double = 0.1, pitch: Double = 0.28, seedOnly: Bool = false,
+                labelWidth: (String) -> Double = RepositoryTreeLayout.labelWidth) {
         // Estimate the space needed at an expanded fork, including its grandchildren.
         // Saturating this estimate keeps one very deep subtree from stretching the whole tree.
         var traversal = [""]

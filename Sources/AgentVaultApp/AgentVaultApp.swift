@@ -79,7 +79,7 @@ final class AppState: ObservableObject {
     var analyticsEngine: AnalyticsEngine
     let sessionDetailStore: SessionDetailStore
     let timelineBus = TimelineCommandBus()
-    lazy var codeWorkspace = RepositoryWorkspace(directory: URL(fileURLWithPath: db.path).deletingLastPathComponent().appendingPathComponent("Repositories"))
+    lazy var codeWorkspace = RepositoryWorkspace(directory: RepositoryIndexStore.directory(forDatabasePath: db.path))
     lazy var voiceController: VoiceController = VoiceController(appState: self)
     let allowsSync: Bool
     private var externalDataVersion: Int?

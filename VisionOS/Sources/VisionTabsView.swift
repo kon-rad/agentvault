@@ -19,6 +19,23 @@ struct SpatialShellView: View {
                 .tabItem { Label(VisionTab.timeline.rawValue, systemImage: VisionTab.timeline.systemImage) }
                 .tag(VisionTab.timeline)
 
+            Group {
+                if let client = state.remoteClient {
+                    VisionCodeTab(client: client)
+                        .id(ObjectIdentifier(client))
+                } else {
+                    ContentUnavailableView {
+                        Label("Pair with your Mac", systemImage: "macbook")
+                    } description: {
+                        Text("Code uses the repositories saved in AgentVault on your Mac.")
+                    } actions: {
+                        Button("Open Settings") { state.selectedTab = .settings }
+                    }
+                }
+            }
+            .tabItem { Label(VisionTab.code.rawValue, systemImage: VisionTab.code.systemImage) }
+            .tag(VisionTab.code)
+
             VisionEmbeddingTab(state: state, onEnterImmersive: { enterImmersive(scene: .embeddingSpace) })
                 .tabItem { Label(VisionTab.embeddingSpace.rawValue, systemImage: VisionTab.embeddingSpace.systemImage) }
                 .tag(VisionTab.embeddingSpace)
@@ -94,6 +111,7 @@ struct SpatialShellView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
+            .disabled(state.selectedTab == .code && !state.isImmersiveOpen)
 
             VisionVoiceFeedback(controller: state.voiceController)
         }
