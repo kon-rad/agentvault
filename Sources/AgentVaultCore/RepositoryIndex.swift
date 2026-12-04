@@ -1,6 +1,7 @@
+import Foundation
 #if os(macOS)
 import Darwin
-import Foundation
+#endif
 
 /// Sources and snapshots contain file references and metadata. Only an inspector request returns contents.
 public struct RepositorySource: Identifiable, Codable, Equatable, Sendable {
@@ -57,7 +58,7 @@ public struct RepositorySnapshot: Codable, Equatable, Sendable {
     }
 }
 
-public struct RepositoryPreview: Equatable, Sendable {
+public struct RepositoryPreview: Codable, Equatable, Sendable {
     public let text: String
     public let truncated: Bool
 
@@ -74,6 +75,7 @@ public enum RepositoryIndexError: LocalizedError {
     }
 }
 
+#if os(macOS)
 public enum RepositoryIndex {
     public static let previewByteLimit = 256 * 1024
     public static let countByteLimit = 8 * 1024 * 1024
@@ -271,8 +273,12 @@ public struct RepositoryIndexStore: Sendable {
     public let directory: URL
     public init(directory: URL) { self.directory = directory }
 
-    private var catalog: URL { directory.appendingPathComponent("repositories-v1.json") }
-    private func snapshot(_ id: UUID) -> URL {
+    public static func directory(forDatabasePath path: String) -> URL {
+        URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("Repositories", isDirectory: true)
+    }
+
+    var catalog: URL { directory.appendingPathComponent("repositories-v1.json") }
+    func snapshot(_ id: UUID) -> URL {
         directory.appendingPathComponent("index-v1-" + id.uuidString + ".json")
     }
 

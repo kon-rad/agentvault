@@ -11,6 +11,7 @@ public enum VisionTab: String, CaseIterable, Identifiable {
     case sessions = "Sessions"
     case transcripts = "Transcripts"
     case search = "Search"
+    case code = "Code"
     case terminals = "Terminals"
     case settings = "Settings"
 
@@ -24,6 +25,7 @@ public enum VisionTab: String, CaseIterable, Identifiable {
         case .sessions: return "list.bullet.rectangle"
         case .transcripts: return "doc.text.magnifyingglass"
         case .search: return "magnifyingglass"
+        case .code: return "chevron.left.forwardslash.chevron.right"
         case .terminals: return "terminal"
         case .settings: return "gearshape"
         }
@@ -104,7 +106,7 @@ public final class VisionAppState: ObservableObject {
     public let timeline = SpatialTimelineModel()
     public lazy var voiceController: VisionVoiceController = VisionVoiceController(appState: self)
 
-    private var remoteClient: VaultRemoteClient?
+    private(set) var remoteClient: VaultRemoteClient?
     private var bonjourBrowser: VaultBonjourBrowser?
     private var lastDeltaTs: Int64 = 0
     private var lastGraphRevision: Int64 = -1

@@ -1,0 +1,183 @@
+import AgentVaultCore
+import SwiftUI
+
+/// Pairing owns the client. Replacing it creates a fresh tab, including its inspector.
+struct VisionCodeTab: View {
+    let client: VaultRemoteClient
+    @State private var repositories: [CompanionRepository] = []
+    @State private var sourceID: UUID?
+    @State private var refresh = 0
+    @State private var loading = true
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Code").font(.largeTitle.bold())
+                Spacer()
+                if !repositories.isEmpty {
+                    Picker("Repository", selection: $sourceID) {
+                        ForEach(repositories, id: \.id) { source in
+                            Label(source.name, systemImage: source.kind == .github ? "network" : "folder")
+                                .tag(Optional(source.id))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+                Button { refresh += 1 } label: {
+                    Label("Refresh repositories", systemImage: "arrow.clockwise")
+                }.labelStyle(.iconOnly)
+            }
+            if loading {
+                ProgressView("Reading repositories from Mac…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error {
+                ContentUnavailableView("Couldn’t read repositories", systemImage: "macbook", description: Text(error))
+            } else if let source = repositories.first(where: { $0.id == sourceID }) {
+                VisionCodeRepository(client: client, source: source)
+                    .id(source.id)
+            } else {
+                ContentUnavailableView("No repositories yet", systemImage: "folder",
+                                       description: Text("Add a GitHub repository or local folder in Code on your Mac, then refresh here."))
+            }
+        }
+        .padding(24)
+        .task(id: refresh) {
+            loading = true
+            error = nil
+            do {
+                let catalog = try await client.codeRepositories()
+                try Task.checkCancellation()
+                repositories = catalog
+                if !catalog.contains(where: { $0.id == sourceID }) { sourceID = catalog.first?.id }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+}
+
+private struct VisionCodeRepository: View {
+    let client: VaultRemoteClient
+    let source: CompanionRepository
+    @State private var snapshot: RepositorySnapshot?
+    @State private var error: String?
+    @State private var selected: String?
+    @State private var query = ""
+    @State private var showFind = false
+
+    var body: some View {
+        Group {
+            if let snapshot {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("\(snapshot.entries.count) entries · Indexed \(snapshot.indexedAt.formatted())")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Find path", systemImage: "magnifyingglass") { showFind = true }
+                            .popover(isPresented: $showFind) { pathPicker(snapshot) }
+                    }
+                    if snapshot.entries.isEmpty {
+                        ContentUnavailableView("Empty repository", systemImage: "folder")
+                    } else {
+                        HStack(spacing: 12) {
+                            VisionRepositoryScene(snapshot: snapshot, rootName: source.name, selectedPath: selected) { selected = $0 }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            if let path = selected, let entry = snapshot.entries.first(where: { $0.path == path }) {
+                                VisionCodeInspector(client: client, snapshot: snapshot, entry: entry, kind: source.kind) { selected = nil }
+                                    .id(path)
+                                    .frame(width: 300)
+                            }
+                        }
+                    }
+                }
+            } else if let error {
+                ContentUnavailableView("Index unavailable", systemImage: "folder.badge.questionmark", description: Text(error))
+            } else {
+                ProgressView("Loading repository index…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task {
+            do {
+                let result = try await client.codeSnapshot(for: source.id)
+                try Task.checkCancellation()
+                snapshot = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func pathPicker(_ snapshot: RepositorySnapshot) -> some View {
+        VStack {
+            TextField("Find file or folder", text: $query).textFieldStyle(.roundedBorder)
+            List {
+                ForEach(snapshot.entries.lazy.filter {
+                    query.isEmpty || $0.path.localizedCaseInsensitiveContains(query)
+                }.prefix(80).map { $0 }) { entry in
+                    Button(entry.path) {
+                        selected = entry.path
+                        showFind = false
+                    }
+                }
+            }
+        }.padding().frame(width: 450, height: 440)
+    }
+}
+
+private struct VisionCodeInspector: View {
+    let client: VaultRemoteClient
+    let snapshot: RepositorySnapshot
+    let entry: RepositoryEntry
+    let kind: RepositorySource.Kind
+    let close: () -> Void
+    @State private var file: CompanionRepositoryFile?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(entry.name).font(.headline)
+                Spacer()
+                Button("Close inspector", systemImage: "xmark", action: close).labelStyle(.iconOnly)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(entry.path).font(.caption.monospaced()).textSelection(.enabled)
+                    Text(entry.kind.rawValue.capitalized)
+                    if let size = entry.byteCount { Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
+                    if let lines = entry.lineCount { Text("\(lines) lines") }
+                    if let date = file?.modifiedAt ?? entry.modifiedAt {
+                        LabeledContent(kind == .github ? "Last commit" : "Modified at index", value: date.formatted())
+                    }
+                    if let issue = entry.issue { Text(issue) }
+                    if let error { Text(error) }
+                    if let notice = file?.notice { Text(notice) }
+                    if let preview = file?.preview {
+                        Divider()
+                        if preview.truncated { Text("Partial preview").font(.caption) }
+                        Text(preview.text.isEmpty ? "Empty file" : preview.text)
+                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    } else if entry.kind == .file && file == nil && error == nil {
+                        ProgressView("Reading file…")
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding()
+        .glassBackgroundEffect()
+        .task {
+            guard entry.kind == .file else { return }
+            do {
+                let result = try await client.codeFile(in: snapshot, path: entry.path)
+                try Task.checkCancellation()
+                file = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}

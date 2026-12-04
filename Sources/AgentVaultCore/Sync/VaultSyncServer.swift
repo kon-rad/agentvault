@@ -40,6 +40,7 @@ public final class VaultSyncServer: @unchecked Sendable {
 
     private let db: VaultDatabase
     private let searchEngine: HybridSearchEngine
+    private let codeStore: VaultCodeStore
     private let voiceStore: VoiceInteractionStore
     private let config: Config
     private let queue = DispatchQueue(label: "com.agentvault.sync-server", qos: .userInitiated)
@@ -73,6 +74,7 @@ public final class VaultSyncServer: @unchecked Sendable {
         self.db = db
         self.searchEngine = HybridSearchEngine(db: db, embedder: embedder)
         self.voiceStore = VoiceInteractionStore(db: db)
+        self.codeStore = VaultCodeStore(databasePath: db.path)
         self.config = config
         self._pairing = Self.loadOrCreatePairing(config: config)
     }
@@ -231,6 +233,8 @@ public final class VaultSyncServer: @unchecked Sendable {
             case 401: reason = "Unauthorized"
             case 404: reason = "Not Found"
             case 405: reason = "Method Not Allowed"
+            case 409: reason = "Conflict"
+            case 413: reason = "Payload Too Large"
             default: reason = "Internal Server Error"
             }
             return .json(ErrBody(error: message), status: status, reason: reason)
@@ -313,6 +317,8 @@ public final class VaultSyncServer: @unchecked Sendable {
         }
 
         switch (req.method, req.path) {
+        case ("GET", "/v1/code/repositories"), ("GET", "/v1/code/snapshot"), ("GET", "/v1/code/file"):
+            return await handleCode(req)
         case ("GET", "/v1/health"):
             return handleHealth()
         case ("GET", "/v1/snapshot/thin"):
@@ -382,6 +388,26 @@ public final class VaultSyncServer: @unchecked Sendable {
                 return handleSessionEvents(sessionKey: sessionKey, offset: offset, limit: limit)
             }
             return .error(404, "Unknown endpoint: \(req.method) \(req.path)")
+        }
+    }
+
+    private func handleCode(_ req: HTTPRequest) async -> HTTPResponse {
+        do {
+            if req.path == "/v1/code/repositories" { return .json(try await codeStore.catalog()) }
+            guard let id = UUID(uuidString: req.query["source"] ?? "") else { return .error(400, "Invalid source identifier.") }
+            if req.path == "/v1/code/snapshot" {
+                guard let offset = Int(req.query["offset"] ?? "0") else { return .error(400, "Invalid snapshot cursor.") }
+                return .json(try await codeStore.page(source: id, offset: offset, generation: req.query["generation"]))
+            }
+            guard let ordinal = Int(req.query["entry"] ?? ""), let generation = req.query["generation"] else {
+                return .error(400, "An indexed file reference is required.")
+            }
+            return .json(try await codeStore.file(source: id, generation: generation, entry: ordinal))
+        } catch let failure as VaultCodeStore.Failure {
+            return .error(failure.status, failure.message)
+        } catch {
+            // Filesystem/decoding errors may include a private local path.
+            return .error(500, "The Mac could not read the repository index.")
         }
     }
 

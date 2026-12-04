@@ -22,9 +22,11 @@ AgentVault ingests transcripts from **Claude Code**, **Codex**, **Hermes**, **pi
 
 ---
 
-## Explore a repository on Mac
+## Explore a repository on Mac and Vision Pro
 
 Open **Code → Add Repository** and choose a local folder or paste a public GitHub repository URL. Use the repository selector to switch trees and **Refresh** to index changes. Drag to orbit, Shift-drag to pan, and scroll or pinch to zoom. All folders start expanded. Double-click a folder to collapse or reopen it. **Find Path** opens nested entries directly.
+
+On Apple Vision Pro, open **Code** after pairing with the Mac in **Settings**. Select a repository to explore its indexed tree and select a file to read its metadata and preview. **Find path** locates nested files and folders. Add or refresh repositories on the Mac, then use the refresh button on the headset to load the latest completed index. Keep the Mac companion running and reachable while browsing.
 
 Each directory has a vertical trunk. Its child folders branch out to their own trunks. Its immediate files sit side by side on one horizontal rail, in filename order. Each full filename rises at 45° from its position on the rail, and a translucent page hangs straight down from the same point. A 60-line file has the proportions of a US Letter page. Select a label or page to inspect the file. After orbiting, **Space branches in this view** arranges the rails and angled names for your new viewing angle.
 

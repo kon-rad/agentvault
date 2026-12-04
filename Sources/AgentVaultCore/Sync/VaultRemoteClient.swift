@@ -585,11 +585,12 @@ public final class VaultRemoteClient: Sendable {
 
     // MARK: - Transport with LAN -> Tailscale fallback
 
-    private func performRequest(
+    func performRequest(
         method: String,
         pathAndQuery: String,
         body: Data? = nil,
-        contentType: String? = nil
+        contentType: String? = nil,
+        responseLimit: Int? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         let bases = endpoint.candidateBaseURLs()
         guard !bases.isEmpty else { throw ClientError.invalidEndpoint }
@@ -606,7 +607,13 @@ public final class VaultRemoteClient: Sendable {
             req.httpBody = body
 
             do {
-                let (data, resp) = try await session.data(for: req)
+                let data: Data
+                let resp: URLResponse
+                if let responseLimit {
+                    (data, resp) = try await boundedResponse(for: req, limit: responseLimit)
+                } else {
+                    (data, resp) = try await session.data(for: req)
+                }
                 guard let http = resp as? HTTPURLResponse else { continue }
                 if http.statusCode == 401 { throw ClientError.unauthorized }
                 guard (200..<300).contains(http.statusCode) else {
@@ -617,11 +624,25 @@ public final class VaultRemoteClient: Sendable {
             } catch let err as ClientError {
                 throw err
             } catch {
+                try Task.checkCancellation()
                 lastError = error
                 continue
             }
         }
         throw ClientError.networkUnavailable(Self.connectionErrorDescription(lastError, host: endpoint.host))
+    }
+
+    private func boundedResponse(for request: URLRequest, limit: Int) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard response.expectedContentLength <= limit else { throw ClientError.serverError(413, "Response too large.") }
+        var data = Data()
+        if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
+        for try await byte in bytes {
+            guard data.count < limit else { throw ClientError.serverError(413, "Response too large.") }
+            data.append(byte)
+        }
+        return (data, response)
     }
 }
 
