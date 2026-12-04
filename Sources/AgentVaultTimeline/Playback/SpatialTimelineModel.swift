@@ -99,7 +99,6 @@ public final class SpatialTimelineModel {
             revision += 1
             renderRevision += 1
             isLoading = false
-            await refreshTextPanels(db: db, remoteClient: remoteClient)
         } catch {
             guard request == requestRevision else { return }
             loadError = error.localizedDescription

@@ -6,7 +6,6 @@ import AgentVaultTimeline
 /// Room-scale archive with gaze-targeted system manipulation and stable floating controls.
 struct ImmersiveVaultView: View {
     @Environment(\.openWindow) private var openWindow
-    @State private var transcriptOpenTask: Task<Void, Never>?
     @ObservedObject var state: VisionAppState
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
 
@@ -16,6 +15,7 @@ struct ImmersiveVaultView: View {
     private var playback: TimelinePlayback { state.timeline.playback }
     @StateObject private var interaction = NativeSpatialInteractionController()
     @State private var pendingGeometryUpdate = false
+    @State private var columnOffset = SIMD3<Float>.zero
 
     var body: some View {
         RealityView { content, attachments in
@@ -41,6 +41,21 @@ struct ImmersiveVaultView: View {
             timelineScene.rootEntity.isEnabled = (state.activeSpatialScene == .timeline)
             embeddingScene.rootEntity.isEnabled = (state.activeSpatialScene == .embeddingSpace)
             applyWorldTransform()
+            if let column = attachments.entity(for: "session-text-column") {
+                if state.activeSpatialScene == .timeline,
+                   state.timeline.textViewEnabled,
+                   let session = state.selectedSpatialSession {
+                    if column.parent == nil { content.add(column) }
+                    let anchor = timelineScene.ribbonPositions[session.key] ?? SIMD3<Float>(0, 0, 0)
+                    let height = column.visualBounds(relativeTo: column).extents.y
+                    column.position = [anchor.x - 0.35 + columnOffset.x,
+                                       TimelineRealityScene.ribbonHeightMeters - height * 0.5 + columnOffset.y,
+                                       anchor.z - 0.22 + columnOffset.z]
+                    column.orientation = simd_quatf(angle: .pi / 2, axis: [0, 1, 0])
+                } else {
+                    column.removeFromParent()
+                }
+            }
 
         } attachments: {
             Attachment(id: "control-deck") {
@@ -48,6 +63,16 @@ struct ImmersiveVaultView: View {
             }
             Attachment(id: "inspector-card") {
                 spatialInspectorCard
+            }
+            Attachment(id: "session-text-column") {
+                if state.activeSpatialScene == .timeline,
+                   state.timeline.textViewEnabled,
+                   let session = state.selectedSpatialSession {
+                    VisionSessionTextColumn(state: state, sessionKey: session.key,
+                        onClose: { state.selectedSpatialSession = nil },
+                        onMove: { x, y, z in columnOffset += SIMD3<Float>(x, y, z) })
+                        .id(session.key)
+                }
             }
         }
         .gesture(SpatialTapGesture().targetedToEntity(where: .has(ArchiveNavigationTarget.self)).onEnded { handleSpatialTap($0) })
@@ -60,7 +85,6 @@ struct ImmersiveVaultView: View {
             loadSpatialScenes()
         }
         .onDisappear {
-            transcriptOpenTask?.cancel()
             timelineScene.cancelTextRendering()
             interaction.stop()
             playback.pause()
@@ -68,9 +92,14 @@ struct ImmersiveVaultView: View {
         }
         .onChange(of: state.timeline.revision) { _, _ in updateTimelineGeometry() }
         .onChange(of: state.timeline.enabledCategories) { _, _ in updateTimelineGeometry() }
-        .onChange(of: state.timeline.textRevision) { _, _ in updateTimelineTextPlanes() }
+        .onChange(of: playback.normalizedPlayhead) { _, value in
+            timelineScene.updatePlayhead(normalized: value)
+        }
         .onChange(of: state.timeline.enabledHarnesses) { _, _ in updateTimelineGeometry() }
-        .onChange(of: state.selectedSpatialSession?.key) { _, key in timelineScene.selectSession(key: key) }
+        .onChange(of: state.selectedSpatialSession?.key) { _, key in
+            columnOffset = .zero
+            timelineScene.selectSession(key: key)
+        }
         .onChange(of: state.syncRevision) { _, _ in
             loadSpatialScenes()
         }
@@ -85,9 +114,10 @@ struct ImmersiveVaultView: View {
             while !Task.isCancelled {
                 if playback.isPlaying {
                     _ = playback.advanceFrame()
+                    try? await Task.sleep(for: .milliseconds(33))
+                } else {
+                    try? await Task.sleep(for: .milliseconds(100))
                 }
-                timelineScene.updatePlayhead(normalized: playback.normalizedPlayhead)
-                try? await Task.sleep(for: .milliseconds(16))
             }
         }
     }
@@ -129,23 +159,7 @@ struct ImmersiveVaultView: View {
             enabledCategories: state.timeline.enabledCategories,
             geometryRevision: state.timeline.renderRevision)
         timelineScene.updatePlayhead(normalized: playback.normalizedPlayhead)
-        timelineScene.updateTextPlanes(snapshot: snapshot,
-                                       panels: state.timeline.textPanels, revision: state.timeline.textRevision)
         if geometryChanged { interaction.registerTargets(in: timelineScene.rootEntity) }
-    }
-
-    private func updateTimelineTextPlanes() {
-        guard let snapshot = timelineScene.currentSnapshot else { return }
-        timelineScene.updateTextPlanes(snapshot: snapshot,
-                                       panels: state.timeline.textPanels, revision: state.timeline.textRevision)
-    }
-
-    private func scheduleTranscript(_ key: String) {
-        transcriptOpenTask?.cancel()
-        transcriptOpenTask = Task { @MainActor in
-            do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
-            openWindow(id: "session-transcript", value: key)
-        }
     }
 
     // MARK: - Selection & Hand Actions
@@ -156,7 +170,6 @@ struct ImmersiveVaultView: View {
             let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
             state.selectTimelineSession(key: comp.sessionKey,
                 near: playback.windowStart + Int64(fraction * playback.duration))
-            scheduleTranscript(comp.sessionKey)
             let location = value.convert(value.location3D, from: .local, to: interaction.root)
             if interaction.shouldFocus(target: comp.sessionId, point: location) { interaction.focus(on: location) }
             return
@@ -216,9 +229,7 @@ struct ImmersiveVaultView: View {
         if state.activeSpatialScene == .timeline {
             VisionTimelineControls(timeline: state.timeline, reload: {
                 state.reloadTimeline()
-            }, textChanged: {
-                state.refreshTimelineText()
-            })
+            }, textChanged: {})
             .frame(width: 1320)
         }
         }

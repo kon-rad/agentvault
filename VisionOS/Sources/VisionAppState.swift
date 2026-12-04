@@ -409,9 +409,11 @@ public final class VisionAppState: ObservableObject {
         let database = db
         let client = remoteClient
         let cached: TranscriptColumnModel.Loader = { key in
-            try await database.dbPool.read { sql in
-                try EventRecord.fetchAll(sql, sql: "SELECT * FROM events WHERE session_key = ? AND active = 1 ORDER BY seq ASC", arguments: [key])
-            }
+            try await Task.detached(priority: .utility) {
+                try database.dbPool.read { sql in
+                    try EventRecord.fetchAll(sql, sql: "SELECT * FROM events WHERE session_key = ? AND active = 1 ORDER BY seq ASC", arguments: [key])
+                }
+            }.value
         }
         let remote: TranscriptColumnModel.Loader?
         if let client {

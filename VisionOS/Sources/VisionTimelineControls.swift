@@ -164,8 +164,6 @@ struct VisionTimelineControls: View {
 
 /// A real interactive timeline in the main window, using the same snapshot as immersion.
 struct VisionTimelinePreview: View {
-    @Environment(\.openWindow) private var openWindow
-    @State private var transcriptOpenTask: Task<Void, Never>?
     @ObservedObject var state: VisionAppState
     @State private var scene = TimelineRealityScene()
     @State private var placement = Entity()
@@ -189,24 +187,28 @@ struct VisionTimelinePreview: View {
                 .font(.caption2).padding(6).background(.regularMaterial, in: Capsule())
                 .allowsHitTesting(false)
         }
-        .onDisappear {
-            transcriptOpenTask?.cancel()
-            scene.cancelTextRendering()
-        }
+        .onDisappear { scene.cancelTextRendering() }
         .onChange(of: interaction.isManipulating) { _, active in
             if !active && pendingGeometryUpdate { updateGeometry() }
         }
         .onChange(of: state.spatialResetRevision) { _, _ in interaction.reset() }
         .onChange(of: state.timeline.revision) { _, _ in updateGeometry() }
         .onChange(of: state.timeline.enabledCategories) { _, _ in updateGeometry() }
-        .onChange(of: state.timeline.textRevision) { _, _ in updateTextPlanes() }
+        .onChange(of: state.timeline.playback.normalizedPlayhead) { _, value in
+            scene.updatePlayhead(normalized: value)
+        }
         .onChange(of: state.timeline.enabledHarnesses) { _, _ in updateGeometry() }
-        .onChange(of: state.selectedSpatialSession?.key) { _, key in scene.selectSession(key: key) }
+        .onChange(of: state.selectedSpatialSession?.key) { _, key in
+            scene.selectSession(key: key)
+        }
         .task {
             while !Task.isCancelled {
-                if !state.isImmersiveOpen { _ = state.timeline.playback.advanceFrame() }
-                scene.updatePlayhead(normalized: state.timeline.playback.normalizedPlayhead)
-                try? await Task.sleep(for: .milliseconds(16))
+                if !state.isImmersiveOpen && state.timeline.playback.isPlaying {
+                    _ = state.timeline.playback.advanceFrame()
+                    try? await Task.sleep(for: .milliseconds(33))
+                } else {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
             }
         }
     }
@@ -217,18 +219,11 @@ struct VisionTimelinePreview: View {
         let fraction = Double(min(max(point.x / TimelineRealityScene.worldWidthMeters + 0.5, 0), 1))
         let timestamp = state.timeline.playback.windowStart + Int64(fraction * state.timeline.playback.duration)
         state.selectTimelineSession(key: component.sessionKey, near: timestamp)
-        scheduleTranscript(component.sessionKey)
+        if state.timeline.textViewEnabled { state.pendingImmersiveTransition = true }
         let location = value.convert(value.location3D, from: .local, to: interaction.root)
         if interaction.shouldFocus(target: component.sessionId, point: location) { interaction.focus(on: location) }
     }
 
-    private func scheduleTranscript(_ key: String) {
-        transcriptOpenTask?.cancel()
-        transcriptOpenTask = Task { @MainActor in
-            do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
-            openWindow(id: "session-transcript", value: key)
-        }
-    }
 
     private func updateGeometry() {
         guard !interaction.isManipulating else { pendingGeometryUpdate = true; return }
@@ -238,14 +233,7 @@ struct VisionTimelinePreview: View {
             selectedSessionKey: state.selectedSpatialSession?.key,
             enabledCategories: state.timeline.enabledCategories,
             geometryRevision: state.timeline.renderRevision)
-        scene.updateTextPlanes(snapshot: snapshot,
-                               panels: state.timeline.textPanels, revision: state.timeline.textRevision)
+        scene.updatePlayhead(normalized: state.timeline.playback.normalizedPlayhead)
         if geometryChanged { interaction.registerTargets(in: scene.rootEntity) }
-    }
-
-    private func updateTextPlanes() {
-        guard let snapshot = scene.currentSnapshot else { return }
-        scene.updateTextPlanes(snapshot: snapshot,
-                               panels: state.timeline.textPanels, revision: state.timeline.textRevision)
     }
 }
