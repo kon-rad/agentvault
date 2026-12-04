@@ -234,9 +234,10 @@ public final class TimelineRealityScene {
         let width: Float = 0.54
         let font = UIFont.systemFont(ofSize: 0.022)
 
+        let laneBySession = Dictionary(snapshot.sessions.map { ($0.key, $0.zPosition) },
+                                       uniquingKeysWith: { first, _ in first })
         for panel in panels {
-            guard let session = snapshot.sessions.first(where: { $0.key == panel.sessionKey &&
-                $0.events.contains(where: { $0.seq == panel.seq && $0.ts == panel.ts }) }) else { continue }
+            guard let lane = laneBySession[panel.sessionKey] else { continue }
             let x = Float(min(max(Double(panel.ts - snapshot.windowStart) / span, 0), 1))
                 * Self.worldWidthMeters - Self.worldWidthMeters * 0.5
             let content = "\(panel.category.label) #\(panel.seq)\(panel.toolName.map { " · \($0)" } ?? "")\n\(panel.text)"
@@ -249,7 +250,7 @@ public final class TimelineRealityScene {
             let borderColor = UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
             let plane = Entity()
             plane.name = "text:\(panel.id)"
-            plane.position = [x, Self.ribbonHeightMeters, laneDepth(session.zPosition, snapshot: snapshot)]
+            plane.position = [x, Self.ribbonHeightMeters, laneDepth(lane, snapshot: snapshot)]
             plane.orientation = simd_quatf(angle: .pi / 2, axis: [0, 1, 0])
 
             let background = ModelEntity(
