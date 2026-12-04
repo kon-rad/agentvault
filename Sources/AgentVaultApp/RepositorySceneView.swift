@@ -98,11 +98,18 @@ struct RepositoryProjection {
                 var cost = Double(count) * (1.5 * max(0, 0.72 - abs(cos(yaw))) + 0.02 * pitch)
                 var boxes = [CGRect]()
                 for plate in sample {
-                    let fraction = abs(simd_dot(plate.direction, camera.horizontal))
-                    let narrow = max(0, 0.7 - fraction)
-                    cost += 3 * narrow * narrow
-                    let face = camera.face(center: plate.center, right: plate.direction, width: plate.width,
+                    let face: RepositoryProjectedFace
+                    if plate.entry.kind == .folder {
+                        let fraction = abs(simd_dot(plate.direction, camera.horizontal))
+                        let narrow = max(0, 0.7 - fraction)
+                        cost += 3 * narrow * narrow
+                        let right = readableRight(radial: plate.direction, yaw: yaw)
+                        face = camera.face(center: plate.center, right: right, width: plate.width,
                                            height: RepositoryTreeLayout.labelHeight)
+                    } else {
+                        face = fileLabel(at: plate.center, width: plate.width, height: RepositoryTreeLayout.labelHeight,
+                                         rail: camera.horizontal, yaw: yaw, pitch: pitch).projected(by: camera)
+                    }
                     let box = face.bounds.insetBy(dx: -3, dy: -3)
                     for other in boxes where box.intersects(other) {
                         let overlap = box.intersection(other)
@@ -129,17 +136,48 @@ struct RepositoryProjection {
         return across * cos(tilt) + intoScene * sin(tilt)
     }
 
+    /// The lower-left corner touches the file's rail tick. The arranged view sees a true
+    /// 45° upward baseline; its world-space basis stays fixed when the user orbits.
+    static func fileLabel(at anchor: SIMD3<Double>, width: Double, height: Double, rail: SIMD3<Double>,
+                          yaw: Double, pitch: Double) -> RepositoryWorldFace {
+        let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
+        let railX = simd_dot(rail, camera.horizontal)
+        let railY = simd_dot(rail, camera.vertical)
+        let sign = railX < 0 ? -1.0 : 1.0
+        let angle = atan2(railY * sign, railX * sign) - .pi / 4
+        // Lift a unit screen vector into the fixed vertical plane of the arranged rail.
+        let worldY = SIMD3<Double>(0, 1 / camera.vertical.y, 0)
+        let right = camera.horizontal * cos(angle) + worldY * sin(angle)
+        let down = camera.horizontal * -sin(angle) + worldY * cos(angle)
+        return RepositoryWorldFace(center: anchor + right * (width / 2) - down * (height / 2),
+                                   right: right, down: down, width: width, height: height)
+    }
+
     func position(_ p: SIMD3<Double>) -> CGPoint {
         CGPoint(x: origin.x + scale * simd_dot(p, horizontal),
                 y: origin.y + scale * simd_dot(p, vertical))
     }
 
-    func face(center: SIMD3<Double>, right: SIMD3<Double>, width: Double, height: Double) -> RepositoryProjectedFace {
+    func face(center: SIMD3<Double>, right: SIMD3<Double>, down: SIMD3<Double> = SIMD3(0, 1, 0),
+              width: Double, height: Double) -> RepositoryProjectedFace {
         let point = position(center)
         let transform = CGAffineTransform(a: scale * simd_dot(right, horizontal), b: scale * simd_dot(right, vertical),
-                                          c: 0, d: scale * vertical.y, tx: point.x, ty: point.y)
+                                          c: scale * simd_dot(down, horizontal), d: scale * simd_dot(down, vertical),
+                                          tx: point.x, ty: point.y)
         return RepositoryProjectedFace(rect: CGRect(x: -width / 2, y: -height / 2, width: width, height: height),
                                        transform: transform)
+    }
+}
+
+struct RepositoryWorldFace {
+    let center: SIMD3<Double>
+    let right: SIMD3<Double>
+    var down = SIMD3<Double>(0, 1, 0)
+    let width: Double
+    let height: Double
+
+    func projected(by camera: RepositoryProjection) -> RepositoryProjectedFace {
+        camera.face(center: center, right: right, down: down, width: width, height: height)
     }
 }
 
@@ -147,10 +185,17 @@ struct RepositoryProjectedFace {
     let rect: CGRect
     let transform: CGAffineTransform
     var bounds: CGRect { rect.applying(transform) }
+    var determinant: Double { transform.a * transform.d - transform.b * transform.c }
+
+    /// Double-sided lettering reads left-to-right even after viewing a tilted face from behind.
+    var letteringScale: CGSize {
+        let x = transform.a < 0 ? -1.0 : 1.0
+        return CGSize(width: x, height: determinant < 0 ? -x : x)
+    }
 
     func contains(_ point: CGPoint) -> Bool {
         // An edge-on face has zero projected area and cannot own a surface pick.
-        guard abs(transform.a * transform.d) > 1e-12, bounds.contains(point) else { return false }
+        guard abs(determinant) > 1e-12, bounds.contains(point) else { return false }
         return rect.contains(point.applying(transform.inverted()))
     }
 }
@@ -167,10 +212,7 @@ private final class RepositoryCanvas: NSView {
         let path: String?
         let title: String?
         let kind: SurfaceKind
-        let center: SIMD3<Double>
-        let right: SIMD3<Double>
-        let width: Double
-        let height: Double
+        let geometry: RepositoryWorldFace
     }
 
     private enum Drawing {
@@ -199,6 +241,8 @@ private final class RepositoryCanvas: NSView {
     private var lastDrag = CGPoint.zero
     private var didDrag = false
     private var pendingFit = true
+    private var focusPath: String?
+    private var lastFocusSize: CGSize?
 
     private static let nameFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
     private static let fileColor = NSColor(srgbRed: 0.24, green: 0.40, blue: 0.57, alpha: 0.83)
@@ -221,6 +265,7 @@ private final class RepositoryCanvas: NSView {
             if switched {
                 collapsed.removeAll()
                 self.selected = nil
+                focusPath = nil
                 pendingFit = true
             } else {
                 collapsed.formIntersection(folderPaths)
@@ -250,21 +295,27 @@ private final class RepositoryCanvas: NSView {
                                           labelWidth: Self.labelWidth)
         let height = RepositoryTreeLayout.labelHeight
         let rootRight = SIMD3(cos(arrangementAngle.yaw), 0, -sin(arrangementAngle.yaw))
-        surfaces = [Surface(path: nil, title: rootName, kind: .root, center: SIMD3(0, -height / 2, 0),
-                            right: rootRight, width: rootWidth, height: height)]
+        surfaces = [Surface(path: nil, title: rootName, kind: .root,
+                            geometry: RepositoryWorldFace(center: SIMD3(0, -height / 2, 0), right: rootRight,
+                                                          width: rootWidth, height: height))]
         surfaces.reserveCapacity(layoutTree.plates.count * 2 + 1)
         for plate in layoutTree.plates {
-            let right = RepositoryProjection.readableRight(radial: plate.direction, yaw: arrangementAngle.yaw)
             let entry = plate.entry
-            let folder = entry.kind == .folder
-            let title = folder ? (collapsed.contains(entry.path) ? "▸ " : "▾ ") + entry.name : entry.name
-            surfaces.append(Surface(path: entry.path, title: title, kind: folder ? .folderName : .fileName,
-                                    center: plate.center, right: right, width: plate.width, height: height))
-            if !folder {
+            if entry.kind == .folder {
+                let right = RepositoryProjection.readableRight(radial: plate.direction, yaw: arrangementAngle.yaw)
+                let title = (collapsed.contains(entry.path) ? "▸ " : "▾ ") + entry.name
+                let face = RepositoryWorldFace(center: plate.center, right: right, width: plate.width, height: height)
+                surfaces.append(Surface(path: entry.path, title: title, kind: .folderName, geometry: face))
+            } else {
+                let label = RepositoryProjection.fileLabel(at: plate.center, width: plate.width, height: height,
+                                                          rail: plate.direction, yaw: arrangementAngle.yaw,
+                                                          pitch: arrangementAngle.pitch)
+                surfaces.append(Surface(path: entry.path, title: entry.name, kind: .fileName, geometry: label))
                 let paperHeight = max(1.2, plate.pageHeight)
+                let page = RepositoryWorldFace(center: plate.center + SIMD3(0, paperHeight / 2, 0),
+                                               right: plate.direction, width: RepositoryTreeLayout.pageWidth, height: paperHeight)
                 surfaces.append(Surface(path: entry.path, title: nil, kind: entry.lineCount == nil ? .unavailable : .page,
-                                        center: plate.center + SIMD3(0, (height + paperHeight) / 2, 0),
-                                        right: right, width: RepositoryTreeLayout.pageWidth, height: paperHeight))
+                                        geometry: page))
             }
         }
         hits.removeAll(keepingCapacity: true)
@@ -279,11 +330,10 @@ private final class RepositoryCanvas: NSView {
             parent = (parent as NSString).deletingLastPathComponent
         }
         if changed { rebuild() }
-        if let plate = layoutTree.plates.first(where: { $0.entry.path == path }) {
-            pendingFit = false
-            let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
-            center(on: camera.position(plate.center), scale: max(0.9, scale))
-        }
+        focusPath = path
+        lastFocusSize = nil
+        pendingFit = false
+        needsDisplay = true
     }
 
     func apply(_ command: SceneCommand) {
@@ -291,6 +341,7 @@ private final class RepositoryCanvas: NSView {
         let initial = latestCommand == nil
         latestCommand = command.id
         if initial { return }
+        focusPath = nil
         switch command.action {
         case .fit: pendingFit = true; needsDisplay = true
         case .spaceBranches:
@@ -309,6 +360,7 @@ private final class RepositoryCanvas: NSView {
     }
 
     private func zoom(_ amount: Double, at cursor: CGPoint) {
+        focusPath = nil
         let newScale = min(24, max(1e-10, scale * amount))
         let ratio = newScale / scale
         origin.x = (origin.x - cursor.x) * ratio + cursor.x
@@ -317,20 +369,22 @@ private final class RepositoryCanvas: NSView {
         needsDisplay = true
     }
 
-    private func fit() {
+    private func fit(path: String? = nil) {
         let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
         var extent = CGRect.null
-        for s in surfaces {
-            extent = extent.union(camera.face(center: s.center, right: s.right, width: s.width, height: s.height).bounds)
+        for s in surfaces where path == nil || s.path == path {
+            extent = extent.union(s.geometry.projected(by: camera).bounds)
         }
-        for line in layoutTree.lines {
-            for p in [camera.position(line.start), camera.position(line.end)] {
-                extent = extent.union(CGRect(x: p.x, y: p.y, width: 1, height: 1))
+        if path == nil {
+            for line in layoutTree.lines {
+                for p in [camera.position(line.start), camera.position(line.end)] {
+                    extent = extent.union(CGRect(x: p.x, y: p.y, width: 1, height: 1))
+                }
             }
         }
         guard !extent.isNull else { return }
         center(on: CGPoint(x: extent.midX, y: extent.midY),
-               scale: min(1.6, max(1, bounds.width - 55) / max(1, extent.width),
+               scale: min(path == nil ? 1.6 : max(1.25, scale), max(1, bounds.width - 55) / max(1, extent.width),
                           max(1, bounds.height - 85) / max(1, extent.height)))
     }
 
@@ -342,6 +396,11 @@ private final class RepositoryCanvas: NSView {
         if pendingFit && bounds.width > 5 && bounds.height > 5 {
             pendingFit = false
             fit()
+        } else if let focusPath, bounds.size != lastFocusSize, bounds.width > 5, bounds.height > 5 {
+            // SwiftUI may finish laying out the inspector after processing Find Path. Frame
+            // the complete label and page against the actual remaining canvas bounds.
+            lastFocusSize = bounds.size
+            fit(path: focusPath)
         }
         let camera = RepositoryProjection(yaw: yaw, pitch: pitch, scale: scale, origin: origin)
         var visible: [(depth: Double, drawing: Drawing)] = []
@@ -354,9 +413,9 @@ private final class RepositoryCanvas: NSView {
             }
         }
         for (i, s) in surfaces.enumerated() {
-            let face = camera.face(center: s.center, right: s.right, width: s.width, height: s.height)
+            let face = s.geometry.projected(by: camera)
             if face.bounds.intersects(bounds) {
-                visible.append((simd_dot(s.center, camera.towardViewer), .surface(i, face)))
+                visible.append((simd_dot(s.geometry.center, camera.towardViewer), .surface(i, face)))
             }
         }
         // Blend transparent primitives in depth order. The same ordered faces drive picking.
@@ -380,7 +439,7 @@ private final class RepositoryCanvas: NSView {
     private func draw(_ surface: Surface, face: RepositoryProjectedFace, in ctx: CGContext) {
         // A vertical radial plane projects to a parallelogram. Its letterforms and outline
         // use the same affine map as its fill and hit area. Both sides carry readable type.
-        guard abs(face.transform.a * face.transform.d) > 1e-12 else { return }
+        guard abs(face.determinant) > 1e-12 else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.concatenate(face.transform)
@@ -398,8 +457,10 @@ private final class RepositoryCanvas: NSView {
             ctx.setLineWidth(1.6)
             ctx.stroke(face.rect)
         }
-        if scale >= 0.35, abs(face.transform.a) >= 0.18, let title = surface.title {
-            if face.transform.a < 0 { ctx.scaleBy(x: -1, y: 1) }
+        let showTitle = scale >= 0.35 || (surface.path != nil && selected == surface.path)
+        if showTitle, abs(face.determinant) > 0.08 * scale * scale, let title = surface.title {
+            let lettering = face.letteringScale
+            ctx.scaleBy(x: lettering.width, y: lettering.height)
             let attributes: [NSAttributedString.Key: Any] = [.font: Self.nameFont, .foregroundColor: NSColor.white]
             let text = title as NSString
             let size = text.size(withAttributes: attributes)
@@ -410,6 +471,7 @@ private final class RepositoryCanvas: NSView {
     private func location(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        focusPath = nil
         down = location(event)
         lastDrag = down
         didDrag = false
@@ -447,6 +509,7 @@ private final class RepositoryCanvas: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        focusPath = nil
         if event.hasPreciseScrollingDeltas {
             origin.x += event.scrollingDeltaX
             origin.y += event.scrollingDeltaY
