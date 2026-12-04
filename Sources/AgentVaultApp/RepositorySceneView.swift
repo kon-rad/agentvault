@@ -16,11 +16,14 @@ struct RepositorySceneView: View {
         ZStack(alignment: .bottomLeading) {
             TreeCanvas(snapshot: snapshot, rootName: rootName, selectedPath: selectedPath,
                        command: command, onSelect: onSelect)
-                .help("Drag to orbit. Shift-drag or scroll the trackpad to pan. Pinch or use the mouse wheel to zoom. Double-click a folder to expand or collapse it.")
+                .help("Drag to orbit. Shift-drag or scroll the trackpad to pan. Pinch or use the mouse wheel to zoom. Double-click a folder to expand or collapse it. If names overlap after orbiting, use Space branches in this view.")
             HStack(spacing: 6) {
                 Button { command = SceneCommand(.fit) } label: { Image(systemName: "viewfinder") }
                     .help("Fit repository")
                     .accessibilityLabel("Fit repository")
+                Button("Space branches in this view") { command = SceneCommand(.spaceBranches) }
+                    .help("Adjust branch lengths for this angle and fit the whole tree")
+                    .accessibilityLabel("Space branches in this view")
                 Button { command = SceneCommand(.smaller) } label: { Image(systemName: "minus.magnifyingglass") }
                     .accessibilityLabel("Zoom out")
                 Button { command = SceneCommand(.larger) } label: { Image(systemName: "plus.magnifyingglass") }
@@ -34,7 +37,7 @@ struct RepositorySceneView: View {
 }
 
 private struct SceneCommand {
-    enum Action { case fit, smaller, larger }
+    enum Action { case fit, spaceBranches, smaller, larger }
     let id = UUID()
     var action: Action = .fit
     init(_ action: Action = .fit) { self.action = action }
@@ -116,6 +119,16 @@ struct RepositoryProjection {
         return best
     }
 
+    /// Fix each page to its stem in a readable vertical plane at arrangement time.
+    /// Clamp the yaw tilt to 25 degrees so even stems along the viewing axis carry legible text.
+    static func readableRight(radial: SIMD3<Double>, yaw: Double) -> SIMD3<Double> {
+        let across = SIMD3(cos(yaw), 0, -sin(yaw))
+        let intoScene = SIMD3(sin(yaw), 0, cos(yaw))
+        let side = simd_dot(radial, across) < 0 ? -1.0 : 1.0
+        let tilt = simd_dot(radial, intoScene) * side * (25 * Double.pi / 180)
+        return across * cos(tilt) + intoScene * sin(tilt)
+    }
+
     func position(_ p: SIMD3<Double>) -> CGPoint {
         CGPoint(x: origin.x + scale * simd_dot(p, horizontal),
                 y: origin.y + scale * simd_dot(p, vertical))
@@ -179,6 +192,7 @@ private final class RepositoryCanvas: NSView {
     private var scale = 1.0
     private var yaw = 0.1
     private var pitch = 0.28
+    private var arrangementAngle = (yaw: 0.1, pitch: 0.28)
     private var origin = CGPoint.zero
     private var hits: [(face: RepositoryProjectedFace, path: String?)] = []
     private var down = CGPoint.zero
@@ -211,8 +225,12 @@ private final class RepositoryCanvas: NSView {
             } else {
                 collapsed.formIntersection(folderPaths)
             }
+            if switched {
+                let seed = RepositoryTreeLayout(children: children, expanded: folderPaths, seedOnly: true, labelWidth: Self.labelWidth)
+                arrangementAngle = RepositoryProjection.overview(seed.plates)
+                (yaw, pitch) = arrangementAngle
+            }
             rebuild()
-            if switched { (yaw, pitch) = RepositoryProjection.overview(layoutTree.plates) }
         }
         if self.selected != selected {
             self.selected = selected
@@ -226,23 +244,27 @@ private final class RepositoryCanvas: NSView {
     }
 
     private func rebuild() {
+        let rootWidth = Self.labelWidth(rootName)
         layoutTree = RepositoryTreeLayout(children: children, expanded: folderPaths.subtracting(collapsed),
+                                          rootWidth: rootWidth, yaw: arrangementAngle.yaw, pitch: arrangementAngle.pitch,
                                           labelWidth: Self.labelWidth)
         let height = RepositoryTreeLayout.labelHeight
+        let rootRight = SIMD3(cos(arrangementAngle.yaw), 0, -sin(arrangementAngle.yaw))
         surfaces = [Surface(path: nil, title: rootName, kind: .root, center: SIMD3(0, -height / 2, 0),
-                            right: SIMD3(1, 0, 0), width: Self.labelWidth(rootName), height: height)]
+                            right: rootRight, width: rootWidth, height: height)]
         surfaces.reserveCapacity(layoutTree.plates.count * 2 + 1)
         for plate in layoutTree.plates {
+            let right = RepositoryProjection.readableRight(radial: plate.direction, yaw: arrangementAngle.yaw)
             let entry = plate.entry
             let folder = entry.kind == .folder
             let title = folder ? (collapsed.contains(entry.path) ? "▸ " : "▾ ") + entry.name : entry.name
             surfaces.append(Surface(path: entry.path, title: title, kind: folder ? .folderName : .fileName,
-                                    center: plate.center, right: plate.direction, width: plate.width, height: height))
+                                    center: plate.center, right: right, width: plate.width, height: height))
             if !folder {
                 let paperHeight = max(1.2, plate.pageHeight)
                 surfaces.append(Surface(path: entry.path, title: nil, kind: entry.lineCount == nil ? .unavailable : .page,
                                         center: plate.center + SIMD3(0, (height + paperHeight) / 2, 0),
-                                        right: plate.direction, width: RepositoryTreeLayout.pageWidth, height: paperHeight))
+                                        right: right, width: RepositoryTreeLayout.pageWidth, height: paperHeight))
             }
         }
         hits.removeAll(keepingCapacity: true)
@@ -271,6 +293,10 @@ private final class RepositoryCanvas: NSView {
         if initial { return }
         switch command.action {
         case .fit: pendingFit = true; needsDisplay = true
+        case .spaceBranches:
+            arrangementAngle = (yaw, pitch)
+            rebuild()
+            pendingFit = true
         case .smaller: zoom(0.72, at: CGPoint(x: bounds.midX, y: bounds.midY))
         case .larger: zoom(1.4, at: CGPoint(x: bounds.midX, y: bounds.midY))
         }

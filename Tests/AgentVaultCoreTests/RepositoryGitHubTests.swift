@@ -47,13 +47,15 @@ final class RepositoryGitHubTests: XCTestCase {
         try Data([0, 1, 2]).write(to: folder.appendingPathComponent("binary"))
         try FileManager.default.createSymbolicLink(atPath: folder.appendingPathComponent("linked").path,
                                                    withDestinationPath: "../outside")
-        _ = try git("add", ".")
+        try RepositoryFilterFixture.write(to: folder)
+        _ = try git("add", "-f", ".")
         _ = try git("commit", "-qm", "Fixture")
         let revision = try git("rev-parse", "HEAD")
         let source = try GitHubRepository.source(url: "https://github.com/owner/repository")
         let snapshot = try await GitHubRepository.snapshot(sourceID: source.id, revision: revision,
                                                            gitFolder: folder, scratch: root)
         let entries = Dictionary(uniqueKeysWithValues: snapshot.entries.map { ($0.path, $0) })
+        RepositoryFilterFixture.assertVisible(snapshot.entries)
         XCTAssertEqual(entries["docs"]?.kind, .folder)
         XCTAssertEqual(entries[".hidden"]?.lineCount, 0)
         XCTAssertEqual(entries["linked"]?.kind, .symlink)

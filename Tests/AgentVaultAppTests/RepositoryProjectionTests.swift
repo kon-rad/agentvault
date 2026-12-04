@@ -39,6 +39,26 @@ final class RepositoryProjectionTests: XCTestCase {
         XCTAssertEqual(best.pitch, RepositoryProjection.overview(plates).pitch)
     }
 
+    func testArrangedFacesStayReadableAndRigidThroughOrbit() {
+        for angle in [0.0, 1.1] {
+            let camera = RepositoryProjection(yaw: angle, pitch: 0.48)
+            let leaf = SIMD3(sin(angle), 0, cos(angle))
+            let right = RepositoryProjection.readableRight(radial: leaf, yaw: angle)
+            let center = leaf * 60
+            let face = camera.face(center: center, right: right, width: 100, height: 20)
+            XCTAssertGreaterThanOrEqual(face.bounds.width, 90)
+            XCTAssertEqual(face.transform.tx, camera.position(center).x, accuracy: 1e-8)
+            let orbited = RepositoryProjection(yaw: angle + 0.7, pitch: 0.48)
+            let rotatedFace = orbited.face(center: center, right: right, width: 100, height: 20)
+            let edge = CGPoint(x: 50, y: 0).applying(rotatedFace.transform)
+            XCTAssertEqual(edge.x, orbited.position(center + right * 50).x, accuracy: 1e-8)
+            XCTAssertEqual(edge.y, orbited.position(center + right * 50).y, accuracy: 1e-8)
+            let respacedRight = RepositoryProjection.readableRight(radial: leaf, yaw: angle + 0.7)
+            let respaced = orbited.face(center: center, right: respacedRight, width: 100, height: 20)
+            XCTAssertGreaterThanOrEqual(respaced.bounds.width, 90)
+        }
+    }
+
     func testHitUsesInclinedFaceAndRejectsBoundingBoxCornersAndEdgeOnSurface() {
         let camera = RepositoryProjection(yaw: 0, pitch: 0.6)
         let face = camera.face(center: .zero, right: simd_normalize(SIMD3(1, 0, 1)), width: 80, height: 20)

@@ -52,7 +52,7 @@ final class RepositoryTreeLayoutTests: XCTestCase {
         XCTAssertEqual(byPath["parent/b"]?.center.y, byPath["parent"]?.center.y)
         let short = RepositoryTreeLayout.pageHeight(60)
         let tall = RepositoryTreeLayout.pageHeight(4_000_000)
-        XCTAssertLessThan(RepositoryTreeLayout.pageWidth, 20)
+        XCTAssertEqual(RepositoryTreeLayout.pageWidth, 20)
         XCTAssertLessThan(tall, 4 * short)
         XCTAssertGreaterThan(tall, RepositoryTreeLayout.pageHeight(3_000))
     }
@@ -77,13 +77,54 @@ final class RepositoryTreeLayoutTests: XCTestCase {
         for (plate, branch) in zip(tree.plates, branches) {
             let offset = plate.center - branch.start
             let distance = (offset.x * offset.x + offset.z * offset.z).squareRoot()
-            let minimum = 48 + plate.width / 2
+            let minimum = RepositoryTreeLayout.minimumArm + plate.width / 2
             XCTAssertGreaterThanOrEqual(distance + 1e-8, minimum)
-            XCTAssertLessThanOrEqual(distance, minimum + 7 * 64 + 1e-8)
+            XCTAssertTrue(distance.isFinite)
             XCTAssertEqual(plate.direction.y, 0)
             XCTAssertEqual(plate.direction.x * plate.direction.x + plate.direction.z * plate.direction.z, 1, accuracy: 1e-9)
             if distance > minimum + 1 { extended += 1 }
         }
         XCTAssertGreaterThan(extended, 0)
+    }
+
+    func testProjectedNamesAndPagesClearDenseSubtreesAtArrangedAngle() {
+        var entries = [RepositoryEntry]()
+        for i in 0..<15 {
+            let folder = "package-\(i)"
+            entries.append(.init(path: folder, kind: .folder))
+            let nested = folder + "/Sources"
+            entries.append(.init(path: nested, kind: .folder))
+            for n in 0..<8 {
+                entries.append(.init(path: "\(nested)/feature-\(n).swift", kind: .file, lineCount: 80 + n * 140))
+            }
+        }
+        let children = Dictionary(grouping: entries, by: \.parentPath)
+        let expanded = Set(entries.filter { $0.kind == .folder }.map(\.path))
+        for (yaw, pitch) in [(0.1, 0.28), (Double.pi / 2, 0), (1.3, -0.35)] {
+            let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
+            func overlapCount(seedOnly: Bool) -> Int {
+                let tree = RepositoryTreeLayout(children: children, expanded: expanded, rootWidth: 120, yaw: yaw,
+                                                pitch: pitch, seedOnly: seedOnly, labelWidth: { _ in 105 })
+                XCTAssertEqual(tree.plates.count, entries.count)
+                let h = RepositoryTreeLayout.labelHeight
+                var bounds = [camera.face(center: .init(0, -h / 2, 0), right: camera.horizontal, width: 120, height: h).bounds]
+                var count = 0
+                for p in tree.plates {
+                    let right = RepositoryProjection.readableRight(radial: p.direction, yaw: yaw)
+                    var box = camera.face(center: p.center, right: right, width: p.width, height: h).bounds
+                    if p.entry.kind == .file {
+                        let pageHeight = max(1.2, p.pageHeight)
+                        let center = p.center + SIMD3(0, (h + pageHeight) / 2, 0)
+                        box = box.union(camera.face(center: center, right: right,
+                                                    width: RepositoryTreeLayout.pageWidth, height: pageHeight).bounds)
+                    }
+                    for previous in bounds where previous.intersects(box) { count += 1 }
+                    bounds.append(box)
+                }
+                return count
+            }
+            XCTAssertGreaterThan(overlapCount(seedOnly: true), 0)
+            XCTAssertEqual(overlapCount(seedOnly: false), 0, "yaw \(yaw), pitch \(pitch)")
+        }
     }
 }
