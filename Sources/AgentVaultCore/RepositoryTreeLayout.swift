@@ -28,6 +28,13 @@ public struct RepositoryTreeLayout: Sendable {
 
     // Linear for the first two Letter-sized pages. Larger files approach a four-page
     // visual ceiling while their exact physical line count remains in the inspector.
+    /// Files read in alphabetical order, ignoring case, with the full path as a stable tie-break.
+    static func fileOrder(_ a: RepositoryEntry, _ b: RepositoryEntry) -> Bool {
+        let x = a.name.lowercased().utf8, y = b.name.lowercased().utf8
+        if x.elementsEqual(y) { return a.path.utf8.lexicographicallyPrecedes(b.path.utf8) }
+        return x.lexicographicallyPrecedes(y)
+    }
+
     static func pageHeight(_ count: Int?) -> Double {
         let reference = pageWidth * 11 / 8.5
         let pages = Double(max(0, count ?? 0)) / 60
@@ -36,7 +43,7 @@ public struct RepositoryTreeLayout: Sendable {
     }
 
     public init(children: [String: [RepositoryEntry]], expanded: Set<String>, rootWidth: Double = 100,
-                yaw: Double = 0.1, pitch: Double = 0.28, seedOnly: Bool = false,
+                yaw: Double = 0.1, pitch: Double = 0.28, seedOnly: Bool = false, spacing: Double = 1,
                 labelWidth: (String) -> Double = RepositoryTreeLayout.labelWidth) {
         // Estimate the space needed at an expanded fork, including its grandchildren.
         // Saturating this estimate keeps one very deep subtree from stretching the whole tree.
@@ -53,6 +60,10 @@ public struct RepositoryTreeLayout: Sendable {
             sizes[directory] = items.reduce(min(256, items.count)) { min(256, $0 + (sizes[$1.path] ?? 0)) }
         }
 
+        // The spacing slider stretches the gap between sibling folders and the arm to each child.
+        let spacing = min(6, max(0.5, spacing))
+        let rowPitch = Self.rowPitch * spacing
+        let minimumArm = Self.minimumArm * spacing
         let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
         var drawing = ProjectedPacking()
         let root = camera.face(center: Point(0, -Self.labelHeight / 2, 0), right: camera.horizontal,
@@ -63,25 +74,25 @@ public struct RepositoryTreeLayout: Sendable {
         while let directory = pending.popLast() {
             let items = children[directory.path] ?? []
             let folders = items.filter { $0.kind == .folder }
-            let files = items.filter { $0.kind != .folder }.sorted { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
+            let files = items.filter { $0.kind != .folder }.sorted(by: Self.fileOrder)
             let axis = directory.axis
             let stationCount = folders.count + (files.isEmpty ? 0 : 1)
-            let half = Double(max(0, stationCount - 1)) * Self.rowPitch / 2
-            let firstY = directory.path.isEmpty ? axis.y + (stationCount == 0 ? 0 : Self.rowPitch) : axis.y - half
-            let topY = directory.path.isEmpty ? axis.y : firstY - Self.rowPitch / 2
-            let bottomY = firstY + 2 * half + Self.rowPitch / 2
+            let half = Double(max(0, stationCount - 1)) * rowPitch / 2
+            let firstY = directory.path.isEmpty ? axis.y + (stationCount == 0 ? 0 : rowPitch) : axis.y - half
+            let topY = directory.path.isEmpty ? axis.y : firstY - rowPitch / 2
+            let bottomY = firstY + 2 * half + rowPitch / 2
             let trunk = Segment(start: Point(axis.x, topY, axis.z), end: Point(axis.x, bottomY, axis.z))
             lines.append(trunk)
             if !seedOnly { drawing.reserveWire(from: camera.position(trunk.start), to: camera.position(trunk.end)) }
 
             for (i, entry) in folders.enumerated() {
                 let angle = directory.angle + Double(i) * .pi / 7
-                let joint = Point(axis.x, firstY + Double(i) * Self.rowPitch, axis.z)
+                let joint = Point(axis.x, firstY + Double(i) * rowPitch, axis.z)
                 let width = labelWidth(entry.name) + 16
                 let descendants = sizes[entry.path] ?? 0
                 let forkRadius = descendants == 0 ? 0 : 24 + 5 * log2(1 + Double(descendants))
-                let extensionLength = width / 2 + 50 + forkRadius * 0.75
-                let startDistance = Self.minimumArm + width / 2
+                let extensionLength = width / 2 + 50 * spacing + forkRadius * 0.75
+                let startDistance = minimumArm + width / 2
                 var best: (cost: Double, angle: Double, center: Point, tip: Point, direction: Point,
                            boxes: [Occupancy.Box], screenBounds: CGRect)?
                 // Keep the spiral bearing when clear. Nearby bearings give a short lateral
@@ -143,9 +154,9 @@ public struct RepositoryTreeLayout: Sendable {
             }
 
             if !files.isEmpty {
-                let joint = Point(axis.x, firstY + Double(folders.count) * Self.rowPitch, axis.z)
+                let joint = Point(axis.x, firstY + Double(folders.count) * rowPitch, axis.z)
                 addFileRail(files, directory: directory.path, joint: joint, camera: camera, yaw: yaw,
-                            pitch: pitch, seedOnly: seedOnly, labelWidth: labelWidth, drawing: &drawing)
+                            pitch: pitch, seedOnly: seedOnly, arm: minimumArm, labelWidth: labelWidth, drawing: &drawing)
             }
         }
     }
@@ -159,7 +170,7 @@ public struct RepositoryTreeLayout: Sendable {
     }
 
     private mutating func addFileRail(_ files: [RepositoryEntry], directory: String, joint: Point,
-                                      camera: RepositoryProjection, yaw: Double, pitch: Double, seedOnly: Bool,
+                                      camera: RepositoryProjection, yaw: Double, pitch: Double, seedOnly: Bool, arm: Double,
                                       labelWidth: (String) -> Double, drawing: inout ProjectedPacking) {
         let right = camera.horizontal
         let leaves = files.map { entry in
@@ -178,39 +189,36 @@ public struct RepositoryTreeLayout: Sendable {
         // A horizontal displacement of thickness/sin(45°) clears both diagonals. The upright
         // pages live on the opposite side of the rail and only require their own width.
         let spacing = max(Self.pageWidth, Self.labelHeight * sqrt(2)) + 12
-        func arrange(sign: Double) -> (offsets: [Double], reach: Double) {
-            var offsets = [Double](repeating: 0, count: leaves.count)
-            var distance = Self.minimumArm
-            let ray = CGPoint(x: sign, y: 0)
-            for i in leaves.indices {
-                let index = sign > 0 ? i : leaves.count - 1 - i
-                let leaf = leaves[index]
-                if !seedOnly {
-                    var attempts = 0
-                    while true {
-                        let label = leaf.label.offsetBy(dx: sign * distance, dy: 0)
-                        let page = leaf.page.offsetBy(dx: sign * distance, dy: 0)
-                        let jump = max(drawing.escapeDistance(label, along: ray), drawing.escapeDistance(page, along: ray))
-                        if jump == 0 { break }
-                        attempts += 1
-                        if attempts >= 16 {
-                            distance += ProjectedPacking.exit(label.union(page), from: drawing.extent, along: ray) + 2
-                        } else { distance += jump + 2 }
-                    }
+        // One unbroken row in alphabetical order: every leaf sits one fixed pitch from its
+        // neighbour. Crowding moves the whole row outward together, never a single file, and
+        // the row always runs the same way so the order cannot reverse.
+        let ray = CGPoint(x: 1, y: 0)
+        var start = arm
+        if !seedOnly {
+            var attempts = 0
+            while true {
+                var jump = 0.0
+                for (i, leaf) in leaves.enumerated() {
+                    let dx = start + Double(i) * spacing
+                    jump = max(jump, drawing.escapeDistance(leaf.label.offsetBy(dx: dx, dy: 0), along: ray),
+                               drawing.escapeDistance(leaf.page.offsetBy(dx: dx, dy: 0), along: ray))
                 }
-                offsets[index] = sign * distance
-                distance += spacing
+                if jump == 0 { break }
+                attempts += 1
+                if attempts >= 16 {
+                    var union = CGRect.null
+                    for (i, leaf) in leaves.enumerated() {
+                        union = union.union(leaf.label.union(leaf.page).offsetBy(dx: Double(i) * spacing, dy: 0))
+                    }
+                    start += ProjectedPacking.exit(union.offsetBy(dx: start, dy: 0), from: drawing.extent, along: ray) + 2
+                    break
+                }
+                start += jump + 2
             }
-            return (offsets, distance - spacing + Self.pageWidth / 2 + 4)
         }
-
-        var solution = arrange(sign: 1)
-        var sign = 1.0
-        let compact = Self.minimumArm + Double(leaves.count - 1) * spacing + Self.pageWidth / 2 + 4
-        if !seedOnly && solution.reach > compact + 1 {
-            let left = arrange(sign: -1)
-            if left.reach < solution.reach { solution = left; sign = -1 }
-        }
+        let solution = (offsets: leaves.indices.map { start + Double($0) * spacing },
+                        reach: start + Double(leaves.count - 1) * spacing + Self.pageWidth / 2 + 4)
+        let sign = 1.0
         // Defer all reservations until the rail is packed. Long diagonal names on
         // this rail have overlapping bounding boxes but disjoint faces by construction.
         for (leaf, offset) in zip(leaves, solution.offsets) {
