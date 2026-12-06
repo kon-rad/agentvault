@@ -8,6 +8,7 @@ struct RepositorySceneView: View {
     let snapshot: RepositorySnapshot
     let rootName: String
     let selectedPath: String?
+    @Binding var spacing: Double
     let onSelect: (String) -> Void
 
     @State private var command = SceneCommand()
@@ -15,7 +16,7 @@ struct RepositorySceneView: View {
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             TreeCanvas(snapshot: snapshot, rootName: rootName, selectedPath: selectedPath,
-                       command: command, onSelect: onSelect)
+                       spacing: spacing, command: command, onSelect: onSelect)
                 .help("Drag to orbit. Shift-drag or scroll the trackpad to pan. Pinch or use the mouse wheel to zoom. Double-click a folder to expand or collapse it. If names overlap after orbiting, use Space branches in this view.")
             HStack(spacing: 6) {
                 Button { command = SceneCommand(.fit) } label: { Image(systemName: "viewfinder") }
@@ -28,6 +29,7 @@ struct RepositorySceneView: View {
                     .accessibilityLabel("Zoom out")
                 Button { command = SceneCommand(.larger) } label: { Image(systemName: "plus.magnifyingglass") }
                     .accessibilityLabel("Zoom in")
+                SpacingSlider(spacing: $spacing)
             }
             .padding(6)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
@@ -47,6 +49,7 @@ private struct TreeCanvas: NSViewRepresentable {
     let snapshot: RepositorySnapshot
     let rootName: String
     let selectedPath: String?
+    let spacing: Double
     let command: SceneCommand
     let onSelect: (String) -> Void
 
@@ -59,7 +62,7 @@ private struct TreeCanvas: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: RepositoryCanvas, context: Context) {
-        view.update(snapshot, rootName: rootName, selected: selectedPath, onSelect: onSelect)
+        view.update(snapshot, rootName: rootName, selected: selectedPath, spacing: spacing, onSelect: onSelect)
         view.apply(command)
     }
 }
@@ -85,6 +88,7 @@ private final class RepositoryCanvas: NSView {
     private var snapshotDate: Date?
     private var sourceID: UUID?
     private var scale = 1.0
+    private var spacing = 1.0
     private var yaw = 0.1
     private var pitch = 0.28
     private var arrangementAngle = (yaw: 0.1, pitch: 0.28)
@@ -103,8 +107,14 @@ private final class RepositoryCanvas: NSView {
     private static let wireColor = NSColor(srgbRed: 0.43, green: 0.49, blue: 0.57, alpha: 0.70)
     private static let paper = NSColor(srgbRed: 0.74, green: 0.82, blue: 0.88, alpha: 0.64)
 
-    func update(_ snapshot: RepositorySnapshot, rootName: String, selected: String?, onSelect: @escaping (String) -> Void) {
+    func update(_ snapshot: RepositorySnapshot, rootName: String, selected: String?, spacing: Double, onSelect: @escaping (String) -> Void) {
         self.onSelect = onSelect
+        let spacingChanged = self.spacing != spacing
+        self.spacing = spacing
+        if spacingChanged && sourceID == snapshot.sourceID && snapshotDate == snapshot.indexedAt && self.rootName == rootName {
+            rebuild()
+            pendingFit = true
+        }
         if sourceID != snapshot.sourceID || snapshotDate != snapshot.indexedAt || self.rootName != rootName {
             let switched = sourceID != snapshot.sourceID
             sourceID = snapshot.sourceID
@@ -140,7 +150,7 @@ private final class RepositoryCanvas: NSView {
     private func rebuild() {
         let rootWidth = RepositoryTreeLayout.labelWidth(rootName)
         layoutTree = RepositoryTreeLayout(children: children, expanded: folderPaths.subtracting(collapsed),
-                                          rootWidth: rootWidth, yaw: arrangementAngle.yaw, pitch: arrangementAngle.pitch)
+                                          rootWidth: rootWidth, yaw: arrangementAngle.yaw, pitch: arrangementAngle.pitch, spacing: spacing)
         surfaces = layoutTree.surfaces(rootName: rootName, rootWidth: rootWidth, collapsed: collapsed,
                                        yaw: arrangementAngle.yaw, pitch: arrangementAngle.pitch)
         hits.removeAll(keepingCapacity: true)

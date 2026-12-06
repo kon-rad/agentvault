@@ -71,7 +71,7 @@ final class RepositoryTreeLayoutTests: XCTestCase {
         let directFiles = Dictionary(grouping: entries.filter { $0.kind != .folder }, by: \.parentPath)
         XCTAssertEqual(branches.count, folders.count + directFiles.count)
         for (parent, files) in directFiles {
-            let anchors = try files.sorted { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
+            let anchors = try files.sorted(by: RepositoryTreeLayout.fileOrder)
                 .map { try XCTUnwrap(plates[$0.path]).center }
             let axis = try XCTUnwrap(axes[parent])
             let rails = branches.filter { branch in
@@ -94,6 +94,37 @@ final class RepositoryTreeLayoutTests: XCTestCase {
         XCTAssertFalse(collapsed.plates.contains { $0.entry.path.hasPrefix("Sources/") })
         XCTAssertTrue(collapsed.plates.contains { $0.entry.path == "Sources" })
         XCTAssertTrue(tree([]).plates.isEmpty)
+    }
+
+    func testFilesFormOneAlphabeticalRowWithEvenSpacing() throws {
+        let names = ["zeta.swift", "Beta.swift", "alpha.swift", ".hidden", "Gamma.md", "delta.txt"]
+        var entries = names.map { RepositoryEntry(path: "src/" + $0, kind: .file, lineCount: 40) }
+        entries.append(RepositoryEntry(path: "src", kind: .folder))
+        entries += ["a", "b", "c"].map { RepositoryEntry(path: "src/" + $0, kind: .folder) }
+        entries += (0..<8).map { RepositoryEntry(path: "src/a/f\($0).swift", kind: .file, lineCount: 10) }
+        let result = tree(entries)
+        let right = RepositoryProjection(yaw: 0.34, pitch: 0.45).horizontal
+        let row = result.plates.filter { $0.entry.parentPath == "src" && $0.entry.kind != .folder }
+            .sorted { simd_dot($0.center, right) < simd_dot($1.center, right) }
+        XCTAssertEqual(row.map(\.entry.name), [".hidden", "alpha.swift", "Beta.swift", "delta.txt", "Gamma.md", "zeta.swift"])
+        let xs = row.map { simd_dot($0.center, right) }
+        let gaps = zip(xs, xs.dropFirst()).map { $1 - $0 }
+        XCTAssertEqual(gaps.max()! - gaps.min()!, 0, accuracy: 1e-6, "No gap or break inside the row")
+    }
+
+    func testSpacingSpreadsSiblingFoldersApart() throws {
+        let entries = ["a", "b", "c"].map { RepositoryEntry(path: $0, kind: .folder) }
+            + ["a", "b", "c"].map { RepositoryEntry(path: $0 + "/x.swift", kind: .file, lineCount: 5) }
+        func build(_ spacing: Double) -> RepositoryTreeLayout {
+            RepositoryTreeLayout(children: Dictionary(grouping: entries, by: \.parentPath), expanded: ["a", "b", "c"],
+                                 rootWidth: 100, spacing: spacing, labelWidth: { _ in 80 })
+        }
+        func gap(_ layout: RepositoryTreeLayout) -> Double {
+            let ys = layout.plates.filter { $0.entry.kind == .folder }.map(\.center.y).sorted()
+            return ys[1] - ys[0]
+        }
+        XCTAssertEqual(gap(build(2)), 2 * gap(build(1)), accuracy: 1e-6)
+        XCTAssertGreaterThan(build(3).plates.map { simd_length($0.center) }.max()!, build(1).plates.map { simd_length($0.center) }.max()!)
     }
 
     func testLongFilenamesStayCompactAlongOneRail() throws {

@@ -11,6 +11,16 @@ struct RepositoryCodeView: View {
     @State private var finding = false
     @State private var query = ""
     @State private var confirmingRemoval = false
+    @AppStorage("repositoryVisualization") private var visualization = Visualization.spiralTree.rawValue
+    @AppStorage("repositoryFolderSpacing") private var spacing = 1.0
+
+    /// Every visualization draws the same indexed repository; add a case to add a view.
+    private enum Visualization: String, CaseIterable, Identifiable {
+        case spiralTree = "Spiral Tree"
+        case memoryPalace = "Memory Palace"
+        var id: String { rawValue }
+        var icon: String { self == .spiralTree ? "point.3.connected.trianglepath.dotted" : "building.columns" }
+    }
 
     private enum Editor: String, Identifiable {
         case github, rename
@@ -28,6 +38,11 @@ struct RepositoryCodeView: View {
                     }
                     .frame(maxWidth: 300)
                 }
+                Picker("Visualization", selection: $visualization) {
+                    ForEach(Visualization.allCases) { Label($0.rawValue, systemImage: $0.icon).tag($0.rawValue) }
+                }
+                .help("Choose how the repository is drawn")
+                .frame(maxWidth: 210)
                 Menu {
                     Button("Local Folder…", action: addFolder)
                     Button("Public GitHub Repository…") { edit(.github) }
@@ -60,8 +75,18 @@ struct RepositoryCodeView: View {
                 }
                 if let snapshot = workspace.snapshot {
                     HSplitView {
-                        RepositorySceneView(snapshot: snapshot, rootName: source.name, selectedPath: selection?.path) { path in
-                            selection = snapshot.entries.first { $0.path == path }
+                        Group {
+                            if visualization == Visualization.memoryPalace.rawValue {
+                                RepositoryPalaceView(snapshot: snapshot, source: source, rootName: source.name,
+                                                     selectedPath: selection?.path, spacing: $spacing) { path in
+                                    selection = snapshot.entries.first { $0.path == path }
+                                }
+                            } else {
+                                RepositorySceneView(snapshot: snapshot, rootName: source.name, selectedPath: selection?.path,
+                                                    spacing: $spacing) { path in
+                                    selection = snapshot.entries.first { $0.path == path }
+                                }
+                            }
                         }
                         .frame(minWidth: 320)
                         if let selection {
