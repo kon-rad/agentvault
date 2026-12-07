@@ -21,13 +21,19 @@ struct VisionRepositoryScene: View {
     let client: VaultRemoteClient
     @Binding var scope: String
     @Binding var page: Int
+    @Binding var codePage: Int
+    @Binding var codePageCount: Int
+    @Binding var codeError: String?
     let onSelect: (String) -> Void
 
     @State private var picked: String?
     @State private var dragStart: SIMD2<Float>?
     @State private var coordinator: RepositoryPreviewCoordinator?
     @State private var previews: [String: String] = [:]
+    @State private var previewIdentity: PreviewRequest?
     @State private var previewRevision = 0
+    @State private var fullCodePages: [String] = []
+    @State private var fullCodeIdentity: FullCodeRequest?
     @PhysicalMetric(from: .meters) private var pointsPerMeter: CGFloat = 1
 
     private struct Request: Hashable {
@@ -41,6 +47,7 @@ struct VisionRepositoryScene: View {
         let spacing: Double
         let previewRevision: Int
         let isManipulating: Bool
+        let codePage: Int
     }
 
     private struct PreviewRequest: Hashable {
@@ -53,6 +60,21 @@ struct VisionRepositoryScene: View {
         let page: Int
         let selected: String?
         let nearby: [String]
+    }
+
+    private struct FullCodeRequest: Hashable {
+        let source: UUID
+        let date: Date
+        let revision: String?
+        let path: String?
+        let enabled: Bool
+    }
+
+    private var previewRequest: PreviewRequest {
+        PreviewRequest(source: snapshot.sourceID, date: snapshot.indexedAt,
+                       revision: snapshot.revision, mode: visualization, enabled: showCode,
+                       scope: scope, page: page, selected: selectedPath,
+                       nearby: inRoom ? scene.nearbyFilePaths : [])
     }
 
     var body: some View {
@@ -105,6 +127,13 @@ struct VisionRepositoryScene: View {
                     .accessibilityLabel("Zoom out")
                 Button { scene.zoom(by: 1.4) } label: { Image(systemName: "plus.magnifyingglass") }
                     .accessibilityLabel("Zoom in")
+                if showCode && codePageCount > 1 {
+                    Button { codePage = max(0, codePage - 1) } label: { Image(systemName: "chevron.left") }
+                        .disabled(codePage == 0).accessibilityLabel("Previous code page")
+                    Text("Code \(codePage + 1) / \(codePageCount)").font(.caption.monospacedDigit())
+                    Button { codePage = min(codePageCount - 1, codePage + 1) } label: { Image(systemName: "chevron.right") }
+                        .disabled(codePage >= codePageCount - 1).accessibilityLabel("Next code page")
+                }
                 if let path = selectedPath, scene.isFolder(path), path != scope {
                     Button("Open folder") { scope = path; page = 0 }
                 }
@@ -121,21 +150,67 @@ struct VisionRepositoryScene: View {
                 Text("\(scene.visibleCount.formatted()) of \(snapshot.entries.count.formatted()) entries · Open a folder or find a path to explore further")
                     .font(.caption2).foregroundStyle(.secondary)
             }
-            if showCode && visualization == "Memory Palace" && scene.visibleFilePaths.count > 16 {
+            if showCode && scene.visibleFilePaths.count > 16 {
                 Text("Code previews are limited to 16 files in this view, including the selected file.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
+            if showCode, let codeError { Text(codeError).font(.caption2).foregroundStyle(.secondary) }
         }
-        .task(id: Request(source: snapshot.sourceID, date: snapshot.indexedAt, revision: snapshot.revision, title: rootName, scope: scope, page: page, visualization: visualization, spacing: spacing, previewRevision: previewRevision, isManipulating: isManipulating)) {
+        .task(id: Request(source: snapshot.sourceID, date: snapshot.indexedAt, revision: snapshot.revision, title: rootName, scope: scope, page: page, visualization: visualization, spacing: spacing, previewRevision: previewRevision, isManipulating: isManipulating, codePage: codePage)) {
             guard !isManipulating else { return }
-            await scene.load(snapshot, title: rootName, scope: scope, page: page, visualization: visualization, spacing: spacing, previews: previews)
+            var visibleCode = previewIdentity == previewRequest ? previews : [:]
+            let identity = FullCodeRequest(source: snapshot.sourceID, date: snapshot.indexedAt, revision: snapshot.revision, path: selectedPath, enabled: showCode)
+            if fullCodeIdentity == identity, let path = selectedPath, fullCodePages.indices.contains(codePage) {
+                visibleCode[path] = fullCodePages[codePage]
+            }
+            await scene.load(snapshot, title: rootName, scope: scope, page: page, visualization: visualization, spacing: spacing, showCode: showCode, previews: visibleCode)
             guard !Task.isCancelled else { return }
             if let path = selectedPath { scene.highlight(path) }
         }
-        .task(id: PreviewRequest(source: snapshot.sourceID, date: snapshot.indexedAt,
-                                 revision: snapshot.revision, mode: visualization, enabled: showCode,
-                                 scope: scope, page: page, selected: selectedPath,
-                                 nearby: inRoom ? scene.nearbyFilePaths : [])) {
+        .task(id: FullCodeRequest(source: snapshot.sourceID, date: snapshot.indexedAt,
+                                  revision: snapshot.revision, path: selectedPath, enabled: showCode)) {
+            let identity = FullCodeRequest(source: snapshot.sourceID, date: snapshot.indexedAt, revision: snapshot.revision, path: selectedPath, enabled: showCode)
+            fullCodePages = []
+            fullCodeIdentity = nil
+            codePage = 0
+            codePageCount = 0
+            codeError = nil
+            guard showCode, let path = selectedPath,
+                  snapshot.entries.contains(where: { $0.path == path && $0.kind == .file }) else { return }
+            do {
+                var offset: Int64 = 0
+                var version: String?
+                var bytes = Data()
+                repeat {
+                    try Task.checkCancellation()
+                    let part = try await client.codeSourceChunk(in: snapshot, path: path, offset: offset, version: version)
+                    bytes.append(part.data)
+                    version = part.version
+                    offset = part.nextOffset
+                    if part.eof { break }
+                } while true
+                try Task.checkCancellation()
+                let completeData = bytes
+                let worker = Task.detached(priority: .userInitiated) { () throws -> [String] in
+                    guard let text = decodeRepositorySource(completeData) else { throw RepositoryIndexError.unavailable("Binary or unsupported text encoding.") }
+                    try Task.checkCancellation()
+                    return RepositoryCodePages(text).pages
+                }
+                let pages = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                try Task.checkCancellation()
+                fullCodePages = pages
+                fullCodeIdentity = identity
+                codePageCount = pages.count
+                previewRevision += 1
+            } catch {
+                guard !Task.isCancelled else { return }
+                codeError = "Full file unavailable. Refresh the index or update the paired Mac."
+                previews[path] = codeError ?? "Full file unavailable."
+                previewRevision += 1
+            }
+        }
+        .task(id: previewRequest) {
+            let identity = previewRequest
             let loader = coordinator ?? RepositoryPreviewCoordinator { snapshot, path in
                 try await client.codeFile(in: snapshot, path: path)
             }
@@ -143,8 +218,9 @@ struct VisionRepositoryScene: View {
             await loader.invalidate()
             guard !Task.isCancelled else { return }
             previews = [:]
+            previewIdentity = identity
             previewRevision += 1
-            guard showCode, visualization == "Memory Palace" else { return }
+            guard showCode else { return }
 
             // Reconstruct the exact bounded page from this request, rather than reading
             // scene.visibleFilePaths, which can still describe the previous page.
@@ -232,6 +308,17 @@ struct VisionRepositoryScene: View {
 /// static triangle collider gives exact picks on the skewed nameplates and page faces.
 @MainActor
 final class RepositoryRealityModel: ObservableObject {
+    private struct GeometryKey: Equatable {
+        let source: UUID
+        let indexedAt: Date
+        let revision: String?
+        let title: String
+        let scope: String
+        let page: Int
+        let visualization: String
+        let spacing: Double
+        let showCode: Bool
+    }
     @Published private(set) var loading = true
     @Published private(set) var error: String?
     @Published private(set) var visibleCount = 0
@@ -246,6 +333,7 @@ final class RepositoryRealityModel: ObservableObject {
     private var indexedSource: UUID?
     private var indexedDate: Date?
     private var indexedRevision: String?
+    private var geometryKey: GeometryKey?
     private var palacePanels: [RepositoryPalaceLayout.Panel] = []
     private var viewerWorldPosition: SIMD3<Float>?
     private var pendingNearbyPaths: Set<String> = []
@@ -264,9 +352,13 @@ final class RepositoryRealityModel: ObservableObject {
         tree.addChild(selection)
     }
 
-    func load(_ snapshot: RepositorySnapshot, title: String, scope: String, page: Int, visualization: String, spacing: Double, previews: [String: String]) async {
+    func load(_ snapshot: RepositorySnapshot, title: String, scope: String, page: Int, visualization: String, spacing: Double, showCode: Bool, previews: [String: String]) async {
         loading = true
         error = nil
+        let key = GeometryKey(source: snapshot.sourceID, indexedAt: snapshot.indexedAt,
+                              revision: snapshot.revision, title: title, scope: scope, page: page,
+                              visualization: visualization, spacing: spacing, showCode: showCode)
+        let geometryChanged = geometryKey != key
         do {
             if indexedSource != snapshot.sourceID || indexedDate != snapshot.indexedAt || indexedRevision != snapshot.revision {
                 let worker = Task.detached(priority: .userInitiated) {
@@ -304,7 +396,8 @@ final class RepositoryRealityModel: ObservableObject {
                 bounds = result.group.visualBounds(relativeTo: content)
                 visibleCount = chunk.entries.count
                 pages = chunk.pages
-                fit()
+                if geometryChanged { fit() } else { updatePose() }
+                geometryKey = key
                 if let path = focusAfterLoad { _ = focus(path); focusAfterLoad = nil }
                 loading = false
                 return
@@ -313,10 +406,10 @@ final class RepositoryRealityModel: ObservableObject {
             let collapsed = expanded.filter { (index[$0]?.isEmpty == false) && chunk.children[$0] == nil }
             let rootWidth = RepositoryTreeLayout.labelWidth(name)
             let seed = RepositoryTreeLayout(children: chunk.children, expanded: expanded.subtracting(collapsed),
-                                            rootWidth: rootWidth, seedOnly: true, spacing: spacing)
+                                            rootWidth: rootWidth, seedOnly: true, spacing: spacing, readablePages: showCode)
             let angle = RepositoryProjection.overview(seed.plates)
             let layout = RepositoryTreeLayout(children: chunk.children, expanded: expanded.subtracting(collapsed),
-                                              rootWidth: rootWidth, yaw: angle.yaw, pitch: angle.pitch, spacing: spacing)
+                                              rootWidth: rootWidth, yaw: angle.yaw, pitch: angle.pitch, spacing: spacing, readablePages: showCode)
             let camera = RepositoryProjection(yaw: angle.yaw, pitch: angle.pitch)
             let surfaces = layout.surfaces(rootName: name, rootWidth: rootWidth, collapsed: collapsed,
                                            yaw: angle.yaw, pitch: angle.pitch)
@@ -355,12 +448,20 @@ final class RepositoryRealityModel: ObservableObject {
             }
             try lines.addModel(to: group, material: UnlitMaterial(color: UIColor(white: 0.72, alpha: 1)))
             var sheets = RepositoryMeshBatch()
-            for face in geometry where face.title == nil { sheets.addQuad(face.corners) }
+            for (surface, face) in zip(surfaces, geometry) where face.title == nil {
+                if (surface.kind == .page || surface.kind == .unavailable), let path = face.path, previews[path] != nil { continue }
+                sheets.addQuad(face.corners)
+            }
             var paper = UnlitMaterial(color: UIColor(red: 0.70, green: 0.82, blue: 0.92, alpha: 1))
             paper.blending = .transparent(opacity: .init(floatLiteral: 0.70))
             paper.faceCulling = .none
             try sheets.addModel(to: group, material: paper)
             try RepositoryLabelAtlas.add(geometry.filter { $0.title != nil }, to: group)
+            let codeFaces = zip(surfaces, geometry).compactMap { surface, face -> VisionPalaceFace? in
+                guard (surface.kind == .page || surface.kind == .unavailable), let path = face.path, previews[path] != nil else { return nil }
+                return VisionPalaceFace(path: path, title: nil, folder: false, width: face.width, corners: face.corners)
+            }
+            try VisionPalaceRenderer.addCodePanels(codeFaces, previewText: previews, to: group)
             var hitMesh = RepositoryMeshBatch()
             for face in geometry where face.path != nil {
                 hitMesh.addQuad(face.corners)
@@ -381,7 +482,8 @@ final class RepositoryRealityModel: ObservableObject {
             bounds = group.visualBounds(relativeTo: content)
             visibleCount = chunk.entries.count
             pages = chunk.pages
-            fit()
+            if geometryChanged { fit() } else { updatePose() }
+            geometryKey = key
             if let path = focusAfterLoad { _ = focus(path); focusAfterLoad = nil }
             loading = false
         } catch {

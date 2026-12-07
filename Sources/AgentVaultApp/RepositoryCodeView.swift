@@ -11,6 +11,13 @@ struct RepositoryCodeView: View {
     @State private var finding = false
     @State private var query = ""
     @State private var confirmingRemoval = false
+    @State private var showCode = false
+    @State private var codePages: [String] = []
+    @State private var codePage = 0
+    @State private var codeError: String?
+    @State private var loadedCodeIdentity: FullCodeIdentity?
+    @State private var treePreviews: [String: String] = [:]
+    @State private var treePreviewIdentity: TreePreviewIdentity?
     @AppStorage("repositoryVisualization") private var visualization = Visualization.spiralTree.rawValue
     @AppStorage("repositoryFolderSpacing") private var spacing = 1.0
 
@@ -25,6 +32,23 @@ struct RepositoryCodeView: View {
     private enum Editor: String, Identifiable {
         case github, rename
         var id: String { rawValue }
+    }
+
+    private var codeIdentity: FullCodeIdentity {
+        FullCodeIdentity(source: workspace.selected?.id, indexedAt: workspace.snapshot?.indexedAt,
+                         revision: workspace.snapshot?.revision, path: selection?.path, enabled: showCode)
+    }
+
+    private var selectedCode: String? {
+        guard loadedCodeIdentity == codeIdentity, codePages.indices.contains(codePage) else { return nil }
+        return codePages[codePage]
+    }
+
+    private var previewIdentity: TreePreviewIdentity {
+        TreePreviewIdentity(source: workspace.selected?.id, indexedAt: workspace.snapshot?.indexedAt,
+                            revision: workspace.snapshot?.revision,
+                            enabled: showCode && visualization == Visualization.spiralTree.rawValue,
+                            scope: selection.map { $0.kind == .folder ? $0.path : $0.parentPath } ?? "")
     }
 
     var body: some View {
@@ -58,9 +82,19 @@ struct RepositoryCodeView: View {
                         ProgressView().controlSize(.small)
                         Button("Cancel Indexing") { workspace.cancel(source.id) }
                     } else {
-                        Button("Refresh", systemImage: "arrow.clockwise") { workspace.refresh(source) }
+                        Button(source.kind == .github ? "Update GitHub" : "Refresh", systemImage: "arrow.clockwise") { workspace.refresh(source) }
+                            .help(source.kind == .github ? "Fetch and index the latest default-branch commit" : "Refresh the repository index")
                     }
                     Spacer()
+                    Toggle("Show code", isOn: $showCode).toggleStyle(.switch).controlSize(.small)
+                        .help("Select a file to read every page of its code")
+                    if showCode && loadedCodeIdentity == codeIdentity && codePages.count > 1 {
+                        Button("Previous code page", systemImage: "chevron.left") { codePage = max(0, codePage - 1) }
+                            .disabled(codePage == 0).labelStyle(.iconOnly)
+                        Text("Code \(codePage + 1) / \(codePages.count)").font(.caption.monospacedDigit())
+                        Button("Next code page", systemImage: "chevron.right") { codePage = min(codePages.count - 1, codePage + 1) }
+                            .disabled(codePage >= codePages.count - 1).labelStyle(.iconOnly)
+                    }
                     Button("Find Path", systemImage: "magnifyingglass") { query = ""; finding = true }
                         .disabled(workspace.snapshot == nil)
                         .popover(isPresented: $finding) { pathFinder }
@@ -73,17 +107,21 @@ struct RepositoryCodeView: View {
                 if let message = workspace.failures[source.id] {
                     Text(message).foregroundStyle(.red).textSelection(.enabled).padding(6)
                 }
+                if showCode, let codeError { Text(codeError).font(.caption).foregroundStyle(.secondary) }
                 if let snapshot = workspace.snapshot {
                     HSplitView {
                         Group {
                             if visualization == Visualization.memoryPalace.rawValue {
                                 RepositoryPalaceView(snapshot: snapshot, source: source, rootName: source.name,
-                                                     selectedPath: selection?.path, spacing: $spacing) { path in
+                                                     selectedPath: selection?.path, spacing: $spacing, showCode: showCode,
+                                                     selectedCode: selectedCode) { path in
                                     selection = snapshot.entries.first { $0.path == path }
                                 }
                             } else {
                                 RepositorySceneView(snapshot: snapshot, rootName: source.name, selectedPath: selection?.path,
-                                                    spacing: $spacing) { path in
+                                                    spacing: $spacing, showCode: showCode,
+                                                    selectedCode: selectedCode,
+                                                    previews: treePreviewIdentity == previewIdentity ? treePreviews : [:]) { path in
                                     selection = snapshot.entries.first { $0.path == path }
                                 }
                             }
@@ -91,7 +129,8 @@ struct RepositoryCodeView: View {
                         .frame(minWidth: 320)
                         if let selection {
                             RepositoryInspector(source: source, snapshot: snapshot, entry: selection)
-                                .id(selection.path)
+                                .id(FullCodeIdentity(source: snapshot.sourceID, indexedAt: snapshot.indexedAt,
+                                                     revision: snapshot.revision, path: selection.path, enabled: true))
                                 .frame(minWidth: 240, idealWidth: 350, maxWidth: 640)
                         }
                     }
@@ -112,6 +151,62 @@ struct RepositoryCodeView: View {
                 ContentUnavailableView("Add a repository", systemImage: "point.3.connected.trianglepath.dotted",
                                        description: Text("Choose a local folder or a public GitHub repository to explore its files in 3D."))
             }
+        }
+        .task(id: codeIdentity) {
+            let identity = codeIdentity
+            loadedCodeIdentity = nil
+            codePages = []
+            codePage = 0
+            codeError = nil
+            guard showCode, let source = workspace.selected, let snapshot = workspace.snapshot,
+                  let path = selection?.path,
+                  let entry = snapshot.entries.first(where: { $0.path == path && $0.kind == .file }) else { return }
+            do {
+                let text = try await RepositoryIndex.completeSource(entry, in: source, snapshot: snapshot)
+                try Task.checkCancellation()
+                let worker = Task.detached(priority: .userInitiated) { RepositoryCodePages(text).pages }
+                let pages = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                try Task.checkCancellation()
+                codePages = pages
+                loadedCodeIdentity = identity
+            } catch {
+                guard !Task.isCancelled else { return }
+                codeError = "Full file unavailable: \(error.localizedDescription)"
+            }
+        }
+        .task(id: previewIdentity) {
+            let identity = previewIdentity
+            treePreviewIdentity = nil
+            treePreviews = [:]
+            guard identity.enabled, let source = workspace.selected, let snapshot = workspace.snapshot else { return }
+            let entries = Array(snapshot.entries.lazy.filter { $0.kind == .file && $0.parentPath == identity.scope }.prefix(16))
+            var collected: [String: String] = [:]
+            for start in stride(from: 0, to: entries.count, by: 4) {
+                let batch = Array(entries[start..<min(start + 4, entries.count)])
+                let results = await withTaskGroup(of: (String, String)?.self, returning: [(String, String)].self) { group in
+                    for entry in batch {
+                        group.addTask {
+                            do {
+                                let preview: RepositoryPreview
+                                switch source.kind {
+                                case .local: preview = try RepositoryIndex.previewLocal(entry, in: source)
+                                case .github: preview = try await GitHubRepository.preview(source, snapshot: snapshot, entry: entry)
+                                }
+                                let pages = RepositoryCodePages(preview.text).pages
+                                let notice = preview.truncated || pages.count > 1 ? "[Select file for full code]\n" : ""
+                                return (entry.path, notice + pages[0])
+                            } catch { return nil }
+                        }
+                    }
+                    var values: [(String, String)] = []
+                    for await value in group { if let value { values.append(value) } }
+                    return values
+                }
+                guard !Task.isCancelled else { return }
+                for (path, text) in results { collected[path] = text }
+            }
+            treePreviews = collected
+            treePreviewIdentity = identity
         }
         .onChange(of: workspace.selectedID) { selection = nil; finding = false }
         .onChange(of: workspace.snapshot?.indexedAt) {
@@ -177,6 +272,22 @@ struct RepositoryCodeView: View {
         guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath().standardizedFileURL else { return }
         workspace.add(RepositorySource(name: url.lastPathComponent, kind: .local, location: url.path))
     }
+}
+
+private struct FullCodeIdentity: Hashable {
+    let source: UUID?
+    let indexedAt: Date?
+    let revision: String?
+    let path: String?
+    let enabled: Bool
+}
+
+private struct TreePreviewIdentity: Hashable {
+    let source: UUID?
+    let indexedAt: Date?
+    let revision: String?
+    let enabled: Bool
+    let scope: String
 }
 
 private struct RepositoryInspector: View {

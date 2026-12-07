@@ -178,6 +178,34 @@ public enum GitHubRepository {
         throw Failure("Binary or unsupported text encoding.")
     }
 
+    static func sourceChunk(_ source: RepositorySource, snapshot: RepositorySnapshot, entry: RepositoryEntry,
+                            offset: Int64, limit: Int, using session: URLSession = session) async throws -> RepositorySourceChunk {
+        let url = try previewURL(source, snapshot: snapshot, entry: entry)
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.setValue("bytes=\(offset)-\(offset + Int64(limit) - 1)", forHTTPHeaderField: "Range")
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse else { throw Failure("Invalid GitHub response.") }
+        if http.statusCode == 416, http.value(forHTTPHeaderField: "Content-Range") == "bytes */\(offset)" {
+            return .init(offset: offset, nextOffset: offset, eof: true, data: Data(), version: nil)
+        }
+        guard http.statusCode == 206, let range = http.value(forHTTPHeaderField: "Content-Range") else {
+            throw Failure("GitHub did not honor the requested range.")
+        }
+        let fields = range.replacingOccurrences(of: "bytes ", with: "").split(whereSeparator: { $0 == "-" || $0 == "/" })
+        guard fields.count == 3, let start = Int64(fields[0]), let end = Int64(fields[1]),
+              let total = Int64(fields[2]), start == offset, end >= start, end < total,
+              end - start < Int64(limit) else { throw Failure("Invalid GitHub range.") }
+        var data = Data()
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            guard data.count < limit else { throw Failure("Invalid GitHub range length.") }
+            data.append(byte)
+        }
+        guard Int64(data.count) == end - start + 1 else { throw Failure("Incomplete GitHub range.") }
+        return .init(offset: offset, nextOffset: end + 1, eof: end + 1 == total, data: data, version: nil)
+    }
+
     public static func lastEdit(_ source: RepositorySource, snapshot: RepositorySnapshot,
                                 entry: RepositoryEntry) async throws -> Date? {
         try await fetchLastEdit(source, snapshot: snapshot, entry: entry, using: session)

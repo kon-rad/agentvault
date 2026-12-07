@@ -317,7 +317,7 @@ public final class VaultSyncServer: @unchecked Sendable {
         }
 
         switch (req.method, req.path) {
-        case ("GET", "/v1/code/repositories"), ("GET", "/v1/code/snapshot"), ("GET", "/v1/code/file"):
+        case ("GET", "/v1/code/repositories"), ("GET", "/v1/code/snapshot"), ("GET", "/v1/code/file"), ("GET", "/v1/code/chunk"):
             return await handleCode(req)
         case ("GET", "/v1/health"):
             return handleHealth()
@@ -401,6 +401,11 @@ public final class VaultSyncServer: @unchecked Sendable {
             }
             guard let ordinal = Int(req.query["entry"] ?? ""), let generation = req.query["generation"] else {
                 return .error(400, "An indexed file reference is required.")
+            }
+            if req.path == "/v1/code/chunk" {
+                guard let offset = Int64(req.query["offset"] ?? "") else { return .error(400, "Invalid file cursor.") }
+                return .json(try await codeStore.chunk(source: id, generation: generation, entry: ordinal,
+                                                       offset: offset, version: req.query["version"]))
             }
             return .json(try await codeStore.file(source: id, generation: generation, entry: ordinal))
         } catch let failure as VaultCodeStore.Failure {

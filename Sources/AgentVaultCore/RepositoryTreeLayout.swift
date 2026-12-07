@@ -46,7 +46,7 @@ public struct RepositoryTreeLayout: Sendable {
     }
 
     public init(children: [String: [RepositoryEntry]], expanded: Set<String>, rootWidth: Double = 100,
-                yaw: Double = 0.1, pitch: Double = 0.28, seedOnly: Bool = false, spacing: Double = 1,
+                yaw: Double = 0.1, pitch: Double = 0.28, seedOnly: Bool = false, spacing: Double = 1, readablePages: Bool = false,
                 labelWidth: (String) -> Double = RepositoryTreeLayout.labelWidth) {
         // Estimate the space needed at an expanded fork, including its grandchildren.
         // Saturating this estimate keeps one very deep subtree from stretching the whole tree.
@@ -159,7 +159,7 @@ public struct RepositoryTreeLayout: Sendable {
             if !files.isEmpty {
                 let joint = Point(axis.x, firstY + Double(folders.count) * rowPitch, axis.z)
                 addFileRail(files, directory: directory.path, joint: joint, camera: camera, yaw: yaw,
-                            pitch: pitch, seedOnly: seedOnly, arm: minimumArm, labelWidth: labelWidth, drawing: &drawing)
+                            pitch: pitch, seedOnly: seedOnly, arm: minimumArm, readablePages: readablePages, labelWidth: labelWidth, drawing: &drawing)
             }
         }
     }
@@ -173,12 +173,12 @@ public struct RepositoryTreeLayout: Sendable {
     }
 
     private mutating func addFileRail(_ files: [RepositoryEntry], directory: String, joint: Point,
-                                      camera: RepositoryProjection, yaw: Double, pitch: Double, seedOnly: Bool, arm: Double,
+                                      camera: RepositoryProjection, yaw: Double, pitch: Double, seedOnly: Bool, arm: Double, readablePages: Bool,
                                       labelWidth: (String) -> Double, drawing: inout ProjectedPacking) {
         let right = camera.horizontal
         let leaves = files.map { entry in
             let width = labelWidth(entry.name)
-            let height = Self.pageHeight(entry.lineCount)
+            let height = readablePages ? Self.pageWidth * 11 / 8.5 : Self.pageHeight(entry.lineCount)
             let pageHeight = max(1.2, height)
             let label = RepositoryProjection.fileLabel(at: joint, width: width, height: Self.fileLabelHeight,
                                                        rail: right, yaw: yaw, pitch: pitch).projected(by: camera)

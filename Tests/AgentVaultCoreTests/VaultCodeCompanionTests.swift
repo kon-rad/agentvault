@@ -4,6 +4,43 @@ import XCTest
 @testable import AgentVaultCore
 
 final class VaultCodeCompanionTests: XCTestCase {
+    func testChunkRouteReconstructsAndRejectsStaleGeneration() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = try VaultDatabase(path: root.appendingPathComponent("vault.sqlite").path)
+        let folder = root.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let text = String(repeating: "a", count: 65535) + "😀" + String(repeating: "b", count: 270_000)
+        try Data(text.utf8).write(to: folder.appendingPathComponent("long"))
+        let source = RepositorySource(name: "fixture", kind: .local, location: folder.path)
+        let store = RepositoryIndexStore(directory: RepositoryIndexStore.directory(forDatabasePath: db.path))
+        try store.saveSources([source])
+        let index = try RepositoryIndex.scanLocal(source)
+        try store.saveSnapshot(index)
+        let server = VaultSyncServer(db: db, config: .init(port: 0, tailscaleHost: nil,
+            pairingFileURL: root.appendingPathComponent("pairing.json"), advertiseBonjour: false))
+        try server.start()
+        defer { server.stop() }
+        let pair = try await VaultRemoteClient.pair(host: "127.0.0.1", port: server.actualPort, code: server.pairingPayload.shortCode)
+        let client = VaultRemoteClient(endpoint: .init(host: "127.0.0.1", tailscaleHost: nil, port: server.actualPort, token: pair.token))
+        var data = Data()
+        var offset: Int64 = 0
+        var version: String?
+        while true {
+            let chunk = try await client.codeSourceChunk(in: index, path: "long", offset: offset, version: version)
+            data.append(chunk.data)
+            offset = chunk.nextOffset
+            version = chunk.version
+            if chunk.eof { break }
+        }
+        XCTAssertEqual(decodeRepositorySource(data), text)
+        try store.saveSnapshot(RepositorySnapshot(sourceID: source.id, entries: index.entries))
+        do {
+            _ = try await client.codeSourceChunk(in: index, path: "long", offset: offset, version: version)
+            XCTFail("Expected stale generation")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("changed")) }
+    }
+
     func testPairedLoopbackCatalogPagingPreviewAndInvalidation() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

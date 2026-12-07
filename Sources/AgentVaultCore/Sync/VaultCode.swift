@@ -30,6 +30,7 @@ struct CompanionCodePage: Codable {
 }
 
 enum CompanionCodeLimits {
+    static let chunkBytes = 64 * 1024
     static let repositories = 1_024
     static let entries = 100_000
     static let page = 512
@@ -99,6 +100,27 @@ extension VaultRemoteClient {
         let data = try await codeRequest("/v1/code/file?source=\(snapshot.sourceID.uuidString)&generation=\(snapshot.codeGeneration)&entry=\(index)",
                                          limit: 2 * CompanionCodeLimits.pageBytes)
         return try JSONDecoder().decode(CompanionRepositoryFile.self, from: data)
+    }
+
+    /// Read one bounded byte range. Pass the returned nextOffset and version to the next call.
+    public func codeSourceChunk(in snapshot: RepositorySnapshot, path: String, offset: Int64 = 0,
+                                version: String? = nil) async throws -> RepositorySourceChunk {
+        guard offset >= 0, let index = snapshot.entries.firstIndex(where: {
+            $0.kind == .file && $0.path.utf8.elementsEqual(path.utf8)
+        }) else { throw RepositoryIndexError.unavailable("Select an indexed file.") }
+        var query = "/v1/code/chunk?source=\(snapshot.sourceID.uuidString)&generation=\(snapshot.codeGeneration)&entry=\(index)&offset=\(offset)"
+        if let version {
+            guard let encoded = version.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { throw invalidCodeResponse }
+            query += "&version=" + encoded
+        }
+        try Task.checkCancellation()
+        let data = try await codeRequest(query)
+        let chunk = try JSONDecoder().decode(RepositorySourceChunk.self, from: data)
+        guard chunk.offset == offset, chunk.data.count <= CompanionCodeLimits.chunkBytes,
+              chunk.nextOffset == offset + Int64(chunk.data.count),
+              chunk.eof || !chunk.data.isEmpty else { throw invalidCodeResponse }
+        try Task.checkCancellation()
+        return chunk
     }
 
     private var invalidCodeResponse: RepositoryIndexError {

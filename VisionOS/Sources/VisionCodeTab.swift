@@ -90,9 +90,8 @@ private struct VisionCodeRepository: View {
                             Slider(value: $room.spacing, in: 0.5...4)
                                 .frame(width: 140)
                         }.accessibilityLabel("Folder spacing")
-                        if room.visualization == "Memory Palace" {
-                            Toggle("Show code", isOn: $room.showCode)
-                        }
+                        Toggle("Show code", isOn: $room.showCode)
+                            .help("Select a file to read every page of its code")
                         Button("Find path", systemImage: "magnifyingglass") { showFind = true }
                             .popover(isPresented: $showFind) { pathPicker(snapshot) }
                     }
@@ -100,7 +99,7 @@ private struct VisionCodeRepository: View {
                         ContentUnavailableView("Empty repository", systemImage: "folder")
                     } else {
                         HStack(spacing: 12) {
-                            VisionRepositoryScene(scene: room.scene, snapshot: snapshot, rootName: source.name, selectedPath: room.selection, inRoom: state.isImmersiveOpen && state.activeSpatialScene == .code, isManipulating: room.isManipulating, visualization: room.visualization, spacing: room.spacing, showCode: room.showCode, client: client, scope: $room.scope, page: $room.page) { room.selection = $0 }
+                            VisionRepositoryScene(scene: room.scene, snapshot: snapshot, rootName: source.name, selectedPath: room.selection, inRoom: state.isImmersiveOpen && state.activeSpatialScene == .code, isManipulating: room.isManipulating, visualization: room.visualization, spacing: room.spacing, showCode: room.showCode, client: client, scope: $room.scope, page: $room.page, codePage: $room.codePage, codePageCount: $room.codePageCount, codeError: $room.codeError) { room.selection = $0 }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                             if !(state.isImmersiveOpen && state.activeSpatialScene == .code),
                                let path = room.selection, let entry = snapshot.entries.first(where: { $0.path == path }) {

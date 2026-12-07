@@ -21,6 +21,9 @@ final class RepositoryRoomSession: ObservableObject {
         didSet { UserDefaults.standard.set(spacing, forKey: "code.spacing") }
     }
     @Published var showCode = false
+    @Published var codePage = 0
+    @Published var codePageCount = 0
+    @Published var codeError: String?
     @Published var isManipulating = false
 }
 
@@ -69,6 +72,7 @@ private struct RepositoryRoomContent: View {
                 VStack(spacing: 10) {
                     Text(room.name).font(.headline)
                     if let selection = room.selection { Text(selection).font(.caption).lineLimit(1) }
+                    if let codeError = room.codeError { Text(codeError).font(.caption) }
                     Text("Pinch and drag to move · Pinch with both hands to scale and rotate")
                         .font(.caption)
                     HStack {
@@ -96,8 +100,13 @@ private struct RepositoryRoomContent: View {
                         }
                         Slider(value: $room.spacing, in: 0.5...4) { Text("Folder spacing") }
                             .frame(width: 180)
-                        if room.visualization == "Memory Palace" {
-                            Toggle("Show code", isOn: $room.showCode)
+                        Toggle("Show code", isOn: $room.showCode)
+                        if room.showCode && room.codePageCount > 1 {
+                            Button("Previous code page", systemImage: "chevron.left") { room.codePage = max(0, room.codePage - 1) }
+                                .disabled(room.codePage == 0).labelStyle(.iconOnly)
+                            Text("\(room.codePage + 1) / \(room.codePageCount)").font(.caption.monospacedDigit())
+                            Button("Next code page", systemImage: "chevron.right") { room.codePage = min(room.codePageCount - 1, room.codePage + 1) }
+                                .disabled(room.codePage >= room.codePageCount - 1).labelStyle(.iconOnly)
                         }
                         Button("Recenter", systemImage: "viewfinder") {
                             interaction.reset()
