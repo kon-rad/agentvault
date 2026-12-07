@@ -395,6 +395,7 @@ final class PalaceCoordinator: NSObject {
             (state.panel.entry.name as NSString).draw(at: CGPoint(x: 5, y: 3), withAttributes: header)
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byCharWrapping
+            paragraph.defaultTabInterval = 49
             var attributes = body
             attributes[.paragraphStyle] = paragraph
             let pages = RepositoryCodePages(text).pages

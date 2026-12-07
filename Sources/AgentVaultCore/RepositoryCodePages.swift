@@ -16,9 +16,14 @@ public struct RepositoryCodePages: Sendable {
         var line = 0
         for character in text {
             let newline = character == "\n" || character == "\r" || character == "\r\n"
-            if !newline && column == width {
+            // Reserve two columns for non-ASCII graphemes and eight-column tab
+            // stops so wide glyphs and indentation cannot silently clip a page.
+            var advance = character == "\t" ? 8 - (column % 8)
+                : (character.unicodeScalars.allSatisfy { $0.value < 128 } ? 1 : 2)
+            if !newline && column > 0 && column + advance > width {
                 line += 1
                 column = 0
+                if character == "\t" { advance = min(8, width) }
             }
             if line == height {
                 output.append(page)
@@ -30,7 +35,7 @@ public struct RepositoryCodePages: Sendable {
                 line += 1
                 column = 0
             } else {
-                column += 1
+                column = min(width, column + advance)
             }
         }
         if !page.isEmpty || output.isEmpty { output.append(page) }

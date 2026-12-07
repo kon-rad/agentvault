@@ -226,6 +226,7 @@ private enum PalaceCodePanels {
                 context.cgContext.clip(to: rect.insetBy(dx: 5, dy: 5))
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.lineBreakMode = .byCharWrapping
+                paragraph.defaultTabInterval = 36
                 let attributes: [NSAttributedString.Key: Any] = [
                     .font: UIFont.monospacedSystemFont(ofSize: 7.5, weight: .regular),
                     .foregroundColor: UIColor(white: 0.95, alpha: 1),

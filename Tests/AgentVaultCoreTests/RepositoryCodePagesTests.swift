@@ -16,4 +16,10 @@ final class RepositoryCodePagesTests: XCTestCase {
             XCTAssertEqual(RepositoryCodePages(source, columns: 2, rows: 2).pages.joined(), source)
         }
     }
+
+    func testTabsAndWideCharactersReserveEnoughColumns() {
+        XCTAssertEqual(RepositoryCodePages("1234567\tZ", columns: 8, rows: 1).pages, ["1234567\t", "Z"])
+        XCTAssertEqual(RepositoryCodePages("abcd界Z", columns: 6, rows: 1).pages, ["abcd界", "Z"])
+        XCTAssertEqual(RepositoryCodePages("12345678\nZ", columns: 8, rows: 1).pages, ["12345678\n", "Z"])
+    }
 }

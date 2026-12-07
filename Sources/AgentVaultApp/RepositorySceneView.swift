@@ -315,6 +315,7 @@ private final class RepositoryCanvas: NSView {
         if (surface.kind == .page || surface.kind == .unavailable), let panelCode {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byCharWrapping
+            paragraph.defaultTabInterval = 1.6
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedSystemFont(ofSize: 0.32, weight: .regular),
                 .foregroundColor: NSColor.white,
