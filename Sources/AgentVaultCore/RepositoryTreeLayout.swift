@@ -147,13 +147,16 @@ public struct RepositoryTreeLayout: Sendable {
                     let bearing = angle + offset
                     let direction = Point(cos(bearing), 0, sin(bearing))
                     let ray = camera.position(direction)
-                    guard abs(ray.x) > 0.14, !childHasFiles || ray.x > 0.14 else { continue }
+                    guard abs(ray.x) > 0.14 else { continue }
                     let right = RepositoryProjection.readableRight(radial: direction, yaw: yaw)
                     let label = camera.face(center: joint, right: right, width: width, height: Self.labelHeight).bounds
                     let face = label.insetBy(dx: -4, dy: -4)
-                    // A child row extends to the right of its axis. Keep that axis
-                    // beyond the parent folder label in the arranged view.
-                    let childExtension = childHasFiles ? max(extensionLength, (face.width / 2 + 12) / ray.x) : extensionLength
+                    // A child row extends to the right of its axis. Put it beyond
+                    // the parent label on either side, preserving spiral bearings.
+                    let rowExtent = childHasFiles && ray.x < 0
+                        ? (childFileBounds(path: entry.path, axis: .zero).map(\.maxX).max() ?? 0) : 0
+                    let clearance = face.width / 2 + max(0, rowExtent) + 12
+                    let childExtension = childHasFiles ? max(extensionLength, clearance / abs(ray.x)) : extensionLength
                     var distance = startDistance
                     var attempts = 0
                     while true {
@@ -169,7 +172,7 @@ public struct RepositoryTreeLayout: Sendable {
                             if seedOnly || space.score(boxes) == 0 || attempts >= 16 {
                                 let crossingCost = seedOnly ? 0 : drawing.wirePenalty(face: rect, start: camera.position(joint),
                                                                        end: camera.position(tip))
-                                let cost = distance + (offset == 0 ? 0 : 30) + crossingCost
+                                let cost = distance + (childExtension - extensionLength) * 0.15 + (offset == 0 ? 0 : 30) + crossingCost
                                 if cost < (best?.cost ?? .infinity) {
                                     best = (cost, bearing, center, tip, direction, boxes, rect, childBounds)
                                 }
@@ -188,8 +191,7 @@ public struct RepositoryTreeLayout: Sendable {
                     }
                     if let best, best.cost <= startDistance + 1 { break }
                 }
-                // The six bearings include both directions along the spiral, so a
-                // branch with a file row can choose a readable positive projection.
+                // The six bearings include both directions along the spiral.
                 guard let chosen = best else { continue }
                 let tip = chosen.tip
                 if !seedOnly {
