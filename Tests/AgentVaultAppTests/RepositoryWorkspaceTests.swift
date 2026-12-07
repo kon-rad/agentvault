@@ -4,6 +4,33 @@ import AgentVaultCore
 
 @MainActor
 final class RepositoryWorkspaceTests: XCTestCase {
+    func testGitHubSetupRefreshAndFailurePreservePublishedSnapshot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try GitHubRepository.source(url: "https://github.com/owner/project.git")
+        let indexer = FixtureIndexer()
+        let workspace = RepositoryWorkspace(directory: directory, githubIndex: { source in
+            try await indexer.index(source)
+        })
+        workspace.add(source)
+        try await waitUntil { !workspace.scanning.contains(source.id) }
+        let first = try XCTUnwrap(workspace.snapshot)
+        XCTAssertEqual(first.revision, "first-revision")
+        XCTAssertEqual(try RepositoryIndexStore(directory: directory).loadSources(), [source])
+
+        workspace.refresh(source)
+        try await waitUntil { !workspace.scanning.contains(source.id) }
+        let second = try XCTUnwrap(workspace.snapshot)
+        XCTAssertEqual(second.revision, "second-revision")
+        XCTAssertEqual(second.entries.map(\.path), ["second-revision"])
+        XCTAssertEqual(try RepositoryIndexStore(directory: directory).loadSnapshot(for: source.id), second)
+
+        workspace.refresh(source)
+        try await waitUntil { !workspace.scanning.contains(source.id) }
+        XCTAssertNotNil(workspace.failures[source.id])
+        XCTAssertEqual(workspace.snapshot, second)
+        XCTAssertEqual(try RepositoryIndexStore(directory: directory).loadSnapshot(for: source.id), second)
+    }
     func testAddRenameRestoreRefreshAndRemove() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }
@@ -40,5 +67,16 @@ final class RepositoryWorkspaceTests: XCTestCase {
             if ContinuousClock.now >= timeout { throw CocoaError(.userCancelled) }
             try await Task.sleep(for: .milliseconds(10))
         }
+    }
+}
+
+private actor FixtureIndexer {
+    private var calls = 0
+    func index(_ source: RepositorySource) throws -> RepositorySnapshot {
+        calls += 1
+        guard calls < 3 else { throw CocoaError(.fileReadUnknown) }
+        let revision = calls == 1 ? "first-revision" : "second-revision"
+        return RepositorySnapshot(sourceID: source.id, revision: revision,
+                                  entries: [.init(path: revision, kind: .file)])
     }
 }

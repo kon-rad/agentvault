@@ -110,6 +110,11 @@ private struct VisionCodeRepository: View {
                             }
                         }
                     }
+                    HStack {
+                        Spacer()
+                        Text(RepositoryRevisionDisplay.label(kind: source.kind, revision: snapshot.revision))
+                            .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
                 }
                 if let error { Text("Refresh failed: \(error)").font(.caption).foregroundStyle(.secondary) }
             } else if let error {

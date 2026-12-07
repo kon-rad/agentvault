@@ -4,6 +4,12 @@ import XCTest
 @testable import AgentVaultCore
 
 final class RepositoryGitHubTests: XCTestCase {
+    func testRevisionDisplayDistinguishesSourceAndUnavailableCommit() {
+        XCTAssertEqual(RepositoryRevisionDisplay.label(kind: .github, revision: "0123456789abcdef"), "GitHub commit 0123456789")
+        XCTAssertEqual(RepositoryRevisionDisplay.label(kind: .github, revision: nil), "GitHub commit unavailable")
+        XCTAssertEqual(RepositoryRevisionDisplay.label(kind: .github, revision: "  "), "GitHub commit unavailable")
+        XCTAssertEqual(RepositoryRevisionDisplay.label(kind: .local, revision: nil), "Local source · no GitHub commit")
+    }
     func testOnlyPublicGitHubRootURLsAreAccepted() throws {
         let source = try GitHubRepository.source(url: " https://github.com/Argo-Labs/Some.Repo.git/ ")
         XCTAssertEqual(source.name, "Argo-Labs/Some.Repo")
