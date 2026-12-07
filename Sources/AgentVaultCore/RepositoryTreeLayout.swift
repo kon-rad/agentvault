@@ -81,16 +81,29 @@ public struct RepositoryTreeLayout: Sendable {
             let axis = directory.axis
             let stationCount = folders.count + (files.isEmpty ? 0 : 1)
             let half = Double(max(0, stationCount - 1)) * rowPitch / 2
-            let firstY = directory.path.isEmpty ? axis.y + (stationCount == 0 ? 0 : rowPitch) : axis.y - half
+            // Leave room below the root title for the diagonal filename plates.
+            // Without this clearance the packing pass pushes the whole row sideways.
+            let rootLead = files.isEmpty ? rowPitch : max(2 * rowPitch, 2 * Self.rowPitch)
+            let firstY = directory.path.isEmpty ? axis.y + (stationCount == 0 ? 0 : rootLead) : axis.y - half
             let topY = directory.path.isEmpty ? axis.y : firstY - rowPitch / 2
             let bottomY = firstY + 2 * half + rowPitch / 2
             let trunk = Segment(start: Point(axis.x, topY, axis.z), end: Point(axis.x, bottomY, axis.z))
             lines.append(trunk)
             if !seedOnly { drawing.reserveWire(from: camera.position(trunk.start), to: camera.position(trunk.end)) }
 
+            // Place the file row first, next to this directory's own axis. Reserve it
+            // before arranging child folders so their branches yield to the row rather
+            // than pushing every file far away from its parent.
+            if !files.isEmpty {
+                let joint = Point(axis.x, firstY, axis.z)
+                addFileRail(files, directory: directory.path, joint: joint, camera: camera, yaw: yaw,
+                            pitch: pitch, seedOnly: seedOnly, arm: Self.pageWidth / 2,
+                            readablePages: readablePages, labelWidth: labelWidth, drawing: &drawing)
+            }
+
             for (i, entry) in folders.enumerated() {
                 let angle = directory.angle + Double(i) * .pi / 7
-                let joint = Point(axis.x, firstY + Double(i) * rowPitch, axis.z)
+                let joint = Point(axis.x, firstY + Double(i + (files.isEmpty ? 0 : 1)) * rowPitch, axis.z)
                 let width = labelWidth(entry.name) + 16
                 let descendants = sizes[entry.path] ?? 0
                 let forkRadius = descendants == 0 ? 0 : 24 + 5 * log2(1 + Double(descendants))
@@ -156,11 +169,6 @@ public struct RepositoryTreeLayout: Sendable {
                 }
             }
 
-            if !files.isEmpty {
-                let joint = Point(axis.x, firstY + Double(folders.count) * rowPitch, axis.z)
-                addFileRail(files, directory: directory.path, joint: joint, camera: camera, yaw: yaw,
-                            pitch: pitch, seedOnly: seedOnly, arm: minimumArm, readablePages: readablePages, labelWidth: labelWidth, drawing: &drawing)
-            }
         }
     }
 

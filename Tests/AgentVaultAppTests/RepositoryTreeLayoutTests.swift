@@ -16,6 +16,29 @@ final class RepositoryTreeLayoutTests: XCTestCase {
                                     labelWidth: { max(60, 18 + 8 * Double($0.count)) })
     }
 
+    func testFileRowsStartNearTheirOwnFolderAxesBeforeChildBranches() throws {
+        let entries: [RepositoryEntry] = [
+            .init(path: "readme", kind: .file, lineCount: 8),
+            .init(path: "src", kind: .folder),
+            .init(path: "src/main", kind: .file, lineCount: 8),
+            .init(path: "src/nested", kind: .folder),
+            .init(path: "src/nested/file", kind: .file, lineCount: 8)
+        ]
+        for spacing in [0.5, 1.0, 4.0] {
+            let layout = RepositoryTreeLayout(children: Dictionary(grouping: entries, by: \.parentPath),
+                                              expanded: ["src", "src/nested"], rootWidth: 120,
+                                              yaw: 0.34, pitch: 0.45, spacing: spacing,
+                                              labelWidth: { max(60, 18 + 8 * Double($0.count)) })
+            for parent in ["", "src", "src/nested"] {
+                let rail = try XCTUnwrap(layout.lines.first { $0.fileRailFor == parent })
+                let file = try XCTUnwrap(layout.plates.first { $0.entry.kind == .file && $0.entry.parentPath == parent })
+                XCTAssertLessThan(simd_distance(file.center, rail.start), 25, "File row should start near \(parent)'s axis at \(spacing)x")
+                let childFolders = layout.plates.filter { $0.entry.kind == .folder && $0.entry.parentPath == parent }
+                XCTAssertTrue(childFolders.allSatisfy { $0.center.y > rail.start.y }, "Files should precede child branches")
+            }
+        }
+    }
+
     func testSharedSurfaceBuilderKeepsFileNameAndPageAttachedToTheSameRailTick() throws {
         let result = tree([.init(path: "Sources", kind: .folder),
                            .init(path: "Sources/Main.swift", kind: .file, lineCount: 60),
