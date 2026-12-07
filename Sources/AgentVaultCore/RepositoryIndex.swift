@@ -58,6 +58,16 @@ public struct RepositorySnapshot: Codable, Equatable, Sendable {
     }
 }
 
+public enum RepositoryRevisionDisplay {
+    public static func label(kind: RepositorySource.Kind, revision: String?) -> String {
+        guard kind == .github else { return "Local source · no GitHub commit" }
+        guard let revision, !revision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "GitHub commit unavailable"
+        }
+        return "GitHub commit " + String(revision.prefix(10))
+    }
+}
+
 public struct RepositoryPreview: Codable, Equatable, Sendable {
     public let text: String
     public let truncated: Bool

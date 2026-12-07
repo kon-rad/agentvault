@@ -4,6 +4,31 @@ import XCTest
 @testable import AgentVaultCore
 
 final class RepositoryGitHubTests: XCTestCase {
+    func testRevisionDisplayDistinguishesSourceAndUnavailableCommit() {
+        XCTAssertEqual(RepositoryRevisionDisplay.label(kind: .github, revision: "0123456789abcdef"), "GitHub commit 0123456789")
+        XCTAssertEqual(RepositoryRevisionDisplay.label(kind: .github, revision: nil), "GitHub commit unavailable")
+        XCTAssertEqual(RepositoryRevisionDisplay.label(kind: .github, revision: "  "), "GitHub commit unavailable")
+        XCTAssertEqual(RepositoryRevisionDisplay.label(kind: .local, revision: nil), "Local source · no GitHub commit")
+    }
+    func testPinnedRangeAndRejectedFullResponse() async throws {
+        let source = try GitHubRepository.source(url: "https://github.com/owner/repo")
+        let revision = String(repeating: "a", count: 40)
+        let entry = RepositoryEntry(path: "file", kind: .file)
+        let snapshot = RepositorySnapshot(sourceID: source.id, revision: revision, entries: [entry])
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RangeProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let chunk = try await GitHubRepository.sourceChunk(source, snapshot: snapshot, entry: entry, offset: 3, limit: 2, using: session)
+        XCTAssertEqual(chunk.data, Data("de".utf8))
+        XCTAssertEqual(chunk.nextOffset, 5)
+        XCTAssertTrue(chunk.eof)
+        do {
+            _ = try await GitHubRepository.sourceChunk(source, snapshot: snapshot, entry: entry, offset: 0, limit: 2, using: session)
+            XCTFail("Expected a rejected full response")
+        } catch { }
+    }
+
     func testOnlyPublicGitHubRootURLsAreAccepted() throws {
         let source = try GitHubRepository.source(url: " https://github.com/Argo-Labs/Some.Repo.git/ ")
         XCTAssertEqual(source.name, "Argo-Labs/Some.Repo")
@@ -102,5 +127,24 @@ private final class CommitHistoryProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+#endif
+
+#if os(macOS)
+private final class RangeProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        XCTAssertTrue(url.path.contains(String(repeating: "a", count: 40)))
+        let range = request.value(forHTTPHeaderField: "Range")
+        let valid = range == "bytes=3-4"
+        let response = HTTPURLResponse(url: url, statusCode: valid ? 206 : 200, httpVersion: nil,
+                                       headerFields: valid ? ["Content-Range": "bytes 3-4/5"] : [:])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data((valid ? "de" : "abcde").utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() { }
 }
 #endif

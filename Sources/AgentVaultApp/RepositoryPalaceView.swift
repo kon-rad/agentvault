@@ -12,23 +12,21 @@ struct RepositoryPalaceView: View {
     let rootName: String
     let selectedPath: String?
     @Binding var spacing: Double
+    let showCode: Bool
+    let selectedCode: String?
     let onSelect: (String) -> Void
 
-    @State private var showCode = false
     @State private var fitToken = 0
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             PalaceCanvas(snapshot: snapshot, source: source, rootName: rootName, selectedPath: selectedPath,
-                         spacing: spacing, showCode: showCode, fitToken: fitToken, onSelect: onSelect)
+                         spacing: spacing, showCode: showCode, selectedCode: selectedCode, fitToken: fitToken, onSelect: onSelect)
                 .help("Drag to orbit. Two-finger scroll or shift-drag to pan. Pinch or use the mouse wheel to zoom. Click a rectangle to inspect the file.")
             HStack(spacing: 10) {
                 Button { fitToken += 1 } label: { Image(systemName: "viewfinder") }
                     .help("Fit the palace")
                     .accessibilityLabel("Fit the palace")
-                Toggle("Show code", isOn: $showCode)
-                    .toggleStyle(.switch).controlSize(.small)
-                    .help("Print the first lines of each nearby file on its rectangle")
                 SpacingSlider(spacing: $spacing)
             }
             .padding(8)
@@ -60,6 +58,7 @@ private struct PalaceCanvas: NSViewRepresentable {
     let selectedPath: String?
     let spacing: Double
     let showCode: Bool
+    let selectedCode: String?
     let fitToken: Int
     let onSelect: (String) -> Void
 
@@ -75,7 +74,7 @@ private struct PalaceCanvas: NSViewRepresentable {
 
     func updateNSView(_ view: SCNView, context: Context) {
         context.coordinator.configure(snapshot: snapshot, source: source, rootName: rootName, selected: selectedPath,
-                                      spacing: spacing, showCode: showCode, fitToken: fitToken, onSelect: onSelect)
+                                      spacing: spacing, showCode: showCode, selectedCode: selectedCode, fitToken: fitToken, onSelect: onSelect)
     }
 
     static func dismantleNSView(_ view: SCNView, coordinator: PalaceCoordinator) { coordinator.detach() }
@@ -96,7 +95,7 @@ final class PalaceCoordinator: NSObject {
     private enum CodeState { case loading, ready(String), failed }
 
     private static let nameRange = 90.0, codeRange = 55.0
-    private static let pixelsPerUnit = 64.0
+    private static let pixelsPerUnit = 128.0
 
     private weak var view: SCNView?
     private let scene = SCNScene()
@@ -115,6 +114,7 @@ final class PalaceCoordinator: NSObject {
     private var spacing = 1.0
     private var showCode = false
     private var selected: String?
+    private var selectedCode: String?
     private var fitToken = 0
     private var bounds: (min: SIMD3<Double>, max: SIMD3<Double>) = (.zero, .zero)
     private var onSelect: ((String) -> Void)?
@@ -154,11 +154,11 @@ final class PalaceCoordinator: NSObject {
     func detach() { timer?.invalidate(); timer = nil }
 
     func configure(snapshot: RepositorySnapshot, source: RepositorySource, rootName: String, selected: String?,
-                   spacing: Double, showCode: Bool, fitToken: Int, onSelect: @escaping (String) -> Void) {
+                   spacing: Double, showCode: Bool, selectedCode: String?, fitToken: Int, onSelect: @escaping (String) -> Void) {
         self.onSelect = onSelect
         self.source = source
         let switched = self.snapshot?.sourceID != snapshot.sourceID
-        let newSnapshot = switched || self.snapshot?.indexedAt != snapshot.indexedAt
+        let newSnapshot = switched || self.snapshot?.indexedAt != snapshot.indexedAt || self.snapshot?.revision != snapshot.revision
         if newSnapshot { code.removeAll() }
         if newSnapshot || self.rootName != rootName || self.spacing != spacing {
             self.snapshot = snapshot
@@ -178,6 +178,10 @@ final class PalaceCoordinator: NSObject {
             // A selection that did not come from a click here (Find Path) flies the camera to it.
             if let selected, selected != clickedPath { focus(selected) }
             clickedPath = nil
+        }
+        if self.selectedCode != selectedCode || newSnapshot {
+            self.selectedCode = selectedCode
+            if showCode, let selected, let selectedCode, let state = panels[selected] { apply(code: selectedCode, to: state) }
         }
     }
 
@@ -336,6 +340,10 @@ final class PalaceCoordinator: NSObject {
             let d = Double(hypot(hypot(p.x - eye.x, p.y - eye.y), p.z - eye.z))
             if d > Self.nameRange { continue }
             if showCode, d < Self.codeRange, state.panel.entry.kind == .file {
+                if state.panel.entry.path == selected, let selectedCode {
+                    if state.face != .code { apply(code: selectedCode, to: state) }
+                    continue
+                }
                 if case .ready(let text)? = code[state.panel.entry.path] {
                     if state.face != .code { apply(code: text, to: state) }
                     continue
@@ -355,7 +363,7 @@ final class PalaceCoordinator: NSObject {
 
     private func load(_ entry: RepositoryEntry, source: RepositorySource, snapshot: RepositorySnapshot) {
         code[entry.path] = .loading
-        let date = snapshot.indexedAt, sourceID = snapshot.sourceID
+        let date = snapshot.indexedAt, sourceID = snapshot.sourceID, revision = snapshot.revision
         Task { [weak self] in
             let text: String?
             do {
@@ -365,9 +373,12 @@ final class PalaceCoordinator: NSObject {
                     text = try await GitHubRepository.preview(source, snapshot: snapshot, entry: entry).text
                 }
             } catch { text = nil }
-            guard let self, self.snapshot?.indexedAt == date, self.snapshot?.sourceID == sourceID else { return }
+            guard let self, self.snapshot?.indexedAt == date, self.snapshot?.sourceID == sourceID,
+                  self.snapshot?.revision == revision else { return }
             self.code[entry.path] = text.map { .ready($0) } ?? .failed
-            if let text, self.showCode, let state = self.panels[entry.path] { self.apply(code: text, to: state) }
+            if let text, self.showCode, let state = self.panels[entry.path] {
+                self.apply(code: entry.path == self.selected ? (self.selectedCode ?? text) : text, to: state)
+            }
         }
     }
 
@@ -381,17 +392,15 @@ final class PalaceCoordinator: NSObject {
                                                          .foregroundColor: NSColor(srgbRed: 0.6, green: 0.8, blue: 1, alpha: 1)]
             let body: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 10.2, weight: .regular),
                                                        .foregroundColor: NSColor(white: 0.92, alpha: 1)]
-            let lineHeight = RepositoryPalaceLayout.codeLineHeight * Self.pixelsPerUnit
-            var y = 2.0
-            (state.panel.entry.name as NSString).draw(at: CGPoint(x: 3, y: y), withAttributes: header)
-            y += lineHeight
-            let columns = Int(rect.width / 6.3)
-            for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-                if y + lineHeight > rect.height { break }
-                let line = raw.replacingOccurrences(of: "\t", with: "    ").replacingOccurrences(of: "\r", with: "")
-                (String(line.prefix(columns)) as NSString).draw(at: CGPoint(x: 3, y: y), withAttributes: body)
-                y += lineHeight
-            }
+            (state.panel.entry.name as NSString).draw(at: CGPoint(x: 5, y: 3), withAttributes: header)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byCharWrapping
+            paragraph.defaultTabInterval = 49
+            var attributes = body
+            attributes[.paragraphStyle] = paragraph
+            let pages = RepositoryCodePages(text).pages
+            let visible = (pages.count > 1 ? "[Select file to read all pages]\n" : "") + pages[0]
+            (visible as NSString).draw(in: rect.insetBy(dx: 5, dy: 20), withAttributes: attributes)
         }
         state.front.diffuse.contents = image
         state.back.diffuse.contents = image

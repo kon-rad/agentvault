@@ -25,6 +25,9 @@ public struct RepositoryTreeLayout: Sendable {
     static let pageWidth = 20.0
     static let minimumArm = 78.0
     static let labelHeight = 20.0
+    // A 14-unit diagonal nameplate fits on a 20-unit file pitch without touching
+    // the next parallel nameplate; folder labels retain their original height.
+    static let fileLabelHeight = 14.0
 
     // Linear for the first two Letter-sized pages. Larger files approach a four-page
     // visual ceiling while their exact physical line count remains in the inspector.
@@ -43,7 +46,7 @@ public struct RepositoryTreeLayout: Sendable {
     }
 
     public init(children: [String: [RepositoryEntry]], expanded: Set<String>, rootWidth: Double = 100,
-                yaw: Double = 0.1, pitch: Double = 0.28, seedOnly: Bool = false, spacing: Double = 1,
+                yaw: Double = 0.1, pitch: Double = 0.28, seedOnly: Bool = false, spacing: Double = 1, readablePages: Bool = false,
                 labelWidth: (String) -> Double = RepositoryTreeLayout.labelWidth) {
         // Estimate the space needed at an expanded fork, including its grandchildren.
         // Saturating this estimate keeps one very deep subtree from stretching the whole tree.
@@ -156,7 +159,7 @@ public struct RepositoryTreeLayout: Sendable {
             if !files.isEmpty {
                 let joint = Point(axis.x, firstY + Double(folders.count) * rowPitch, axis.z)
                 addFileRail(files, directory: directory.path, joint: joint, camera: camera, yaw: yaw,
-                            pitch: pitch, seedOnly: seedOnly, arm: minimumArm, labelWidth: labelWidth, drawing: &drawing)
+                            pitch: pitch, seedOnly: seedOnly, arm: minimumArm, readablePages: readablePages, labelWidth: labelWidth, drawing: &drawing)
             }
         }
     }
@@ -170,14 +173,14 @@ public struct RepositoryTreeLayout: Sendable {
     }
 
     private mutating func addFileRail(_ files: [RepositoryEntry], directory: String, joint: Point,
-                                      camera: RepositoryProjection, yaw: Double, pitch: Double, seedOnly: Bool, arm: Double,
+                                      camera: RepositoryProjection, yaw: Double, pitch: Double, seedOnly: Bool, arm: Double, readablePages: Bool,
                                       labelWidth: (String) -> Double, drawing: inout ProjectedPacking) {
         let right = camera.horizontal
         let leaves = files.map { entry in
             let width = labelWidth(entry.name)
-            let height = Self.pageHeight(entry.lineCount)
+            let height = readablePages ? Self.pageWidth * 11 / 8.5 : Self.pageHeight(entry.lineCount)
             let pageHeight = max(1.2, height)
-            let label = RepositoryProjection.fileLabel(at: joint, width: width, height: Self.labelHeight,
+            let label = RepositoryProjection.fileLabel(at: joint, width: width, height: Self.fileLabelHeight,
                                                        rail: right, yaw: yaw, pitch: pitch).projected(by: camera)
             let page = camera.face(center: joint + Point(0, pageHeight / 2, 0), right: right,
                                    width: Self.pageWidth, height: pageHeight)
@@ -188,7 +191,7 @@ public struct RepositoryTreeLayout: Sendable {
         // Parallel 45° names can share horizontal extent even when their filenames are very long.
         // A horizontal displacement of thickness/sin(45°) clears both diagonals. The upright
         // pages live on the opposite side of the rail and only require their own width.
-        let spacing = max(Self.pageWidth, Self.labelHeight * sqrt(2)) + 12
+        let spacing = Self.pageWidth
         // One unbroken row in alphabetical order: every leaf sits one fixed pitch from its
         // neighbour. Crowding moves the whole row outward together, never a single file, and
         // the row always runs the same way so the order cannot reverse.

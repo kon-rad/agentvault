@@ -20,6 +20,14 @@ struct VisionPalaceFace {
 enum VisionPalaceRenderer {
     static let metersPerLayoutUnit: Float = 0.001
 
+    static func addCodePanels(_ faces: [VisionPalaceFace], previewText: [String: String], to group: Entity) throws {
+        let items = faces.compactMap { face -> (VisionPalaceFace, String)? in
+            guard let path = face.path, let text = previewText[path] else { return nil }
+            return (face, text)
+        }
+        try PalaceCodePanels.add(Array(items.prefix(16)), to: group)
+    }
+
     struct Result {
         let group: Entity
         let faces: [VisionPalaceFace]
@@ -73,8 +81,10 @@ enum VisionPalaceRenderer {
             try Task.checkCancellation()
             let sheet = face(path: panel.entry.path, title: nil, folder: false, center: panel.center,
                              width: panel.width, height: panel.height)
-            panels.quad(sheet.corners)
-            panels.quad(Array(sheet.corners.reversed()))
+            if previewText[panel.entry.path] == nil || codeFaces.count >= 16 {
+                panels.quad(sheet.corners)
+                panels.quad(Array(sheet.corners.reversed()))
+            }
             pickFaces.append(sheet)
             // Text remains on a separate shallow nameplate at the top of each panel.
             let labelHeight = min(1.0, panel.height)
@@ -199,32 +209,32 @@ private enum PalaceLabels {
     }
 }
 
-/// One 1024 x 1024 atlas per scene, independent of repository size. Text is
-/// clipped to its tile and capped before rasterization; source is never logged.
+/// One bounded atlas per scene; each tile displays one source page.
 @MainActor
 private enum PalaceCodePanels {
     static func add(_ faces: [(VisionPalaceFace, String)], to group: Entity) throws {
         guard !faces.isEmpty else { return }
-        let columns = 4, rows = 4, tile = 256
+        let columns = 4, rows = 4, tileWidth = 384, tileHeight = 496
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let image = UIGraphicsImageRenderer(size: CGSize(width: columns * tile, height: rows * tile), format: format).image { context in
+        let image = UIGraphicsImageRenderer(size: CGSize(width: columns * tileWidth, height: rows * tileHeight), format: format).image { context in
             for (index, (_, code)) in faces.enumerated() {
-                let rect = CGRect(x: (index % columns) * tile, y: (index / columns) * tile, width: tile, height: tile)
-                context.cgContext.setFillColor(UIColor(white: 0.94, alpha: 1).cgColor)
+                let rect = CGRect(x: (index % columns) * tileWidth, y: (index / columns) * tileHeight, width: tileWidth, height: tileHeight)
+                context.cgContext.setFillColor(UIColor(red: 0.04, green: 0.06, blue: 0.1, alpha: 0.86).cgColor)
                 context.cgContext.fill(rect)
                 context.cgContext.saveGState()
                 context.cgContext.clip(to: rect.insetBy(dx: 5, dy: 5))
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineBreakMode = .byCharWrapping
+                paragraph.defaultTabInterval = 36
                 let attributes: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.monospacedSystemFont(ofSize: 10, weight: .regular),
-                    .foregroundColor: UIColor(white: 0.12, alpha: 1)
+                    .font: UIFont.monospacedSystemFont(ofSize: 7.5, weight: .regular),
+                    .foregroundColor: UIColor(white: 0.95, alpha: 1),
+                    .paragraphStyle: paragraph
                 ]
-                let input = String(code.prefix(4096))
-                let lines = input.split(separator: "\n", omittingEmptySubsequences: false)
-                let clipped = code.count > input.count || lines.count > 20 || lines.prefix(20).contains { $0.count > 38 }
-                var visible = lines.prefix(clipped ? 19 : 20).map { String($0.prefix(38)) }
-                if clipped { visible.append("[Preview clipped]") }
-                (visible.joined(separator: "\n") as NSString).draw(in: rect.insetBy(dx: 5, dy: 5), withAttributes: attributes)
+                let pages = RepositoryCodePages(code).pages
+                let visible = (pages.count > 1 ? "[Select file to read all pages]\n" : "") + pages[0]
+                (visible as NSString).draw(in: rect.insetBy(dx: 5, dy: 5), withAttributes: attributes)
                 context.cgContext.restoreGState()
             }
         }
@@ -233,6 +243,7 @@ private enum PalaceCodePanels {
         var material = UnlitMaterial()
         material.color = .init(tint: .white, texture: .init(texture))
         material.faceCulling = .none
+        material.blending = .transparent(opacity: .init(floatLiteral: 1))
         var mesh = PalaceMesh()
         for (index, (face, _)) in faces.enumerated() {
             let l = Float(index % columns) / Float(columns), r = Float(index % columns + 1) / Float(columns)

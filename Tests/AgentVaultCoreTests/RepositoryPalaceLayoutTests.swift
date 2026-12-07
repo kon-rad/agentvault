@@ -53,14 +53,13 @@ final class RepositoryPalaceLayoutTests: XCTestCase {
         XCTAssertEqual(layout.links.count, layout.rooms.count - 1)
     }
 
-    func testFilesAreAlphabeticalAndHeightFollowsLineCount() {
+    func testFilesAreAlphabeticalAndPagesKeepLetterProportions() {
         let layout = palace(sample)
         let core = layout.panels.filter { $0.entry.parentPath == "Sources/Core" }
         XCTAssertEqual(core.map(\.entry.name), (0..<12).map { "File\($0).swift" }.sorted { $0.lowercased() < $1.lowercased() })
-        XCTAssertLessThan(RepositoryPalaceLayout.panelHeight(10), RepositoryPalaceLayout.panelHeight(60))
-        XCTAssertLessThan(RepositoryPalaceLayout.panelHeight(60), RepositoryPalaceLayout.panelHeight(600))
-        XCTAssertLessThan(RepositoryPalaceLayout.panelHeight(1_000_000), RepositoryPalaceLayout.roomHeight)
-        XCTAssertGreaterThan(RepositoryPalaceLayout.panelHeight(nil), 0)
+        for count: Int? in [nil, 10, 60, 600, 1_000_000] {
+            XCTAssertEqual(RepositoryPalaceLayout.panelHeight(count) / RepositoryPalaceLayout.panelWidth, 11 / 8.5, accuracy: 1e-9)
+        }
     }
 
     func testSpacingWidensTheGapBetweenRooms() {

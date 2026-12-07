@@ -82,6 +82,33 @@ actor VaultCodeStore {
                                  offset: offset, total: index.entries.count, entries: entries)
     }
 
+    func chunk(source id: UUID, generation: String, entry ordinal: Int, offset: Int64,
+               version: String?) async throws -> RepositorySourceChunk {
+        guard offset >= 0, offset <= Int64.max - Int64(CompanionCodeLimits.chunkBytes) else { throw Failure(400, "Invalid file cursor.") }
+        let (source, snapshot) = try indexed(id, generation: generation)
+        guard snapshot.entries.indices.contains(ordinal), snapshot.entries[ordinal].kind == .file else {
+            throw Failure(404, "Indexed file is unavailable.")
+        }
+        try Task.checkCancellation()
+        let entry = snapshot.entries[ordinal]
+        let result: RepositorySourceChunk
+        switch source.kind {
+        case .local:
+            result = try RepositoryIndex.sourceChunkLocal(entry, in: source, offset: offset,
+                                                          limit: CompanionCodeLimits.chunkBytes, version: version)
+        case .github:
+            guard version == nil else { throw Failure(400, "Invalid file cursor.") }
+            do { result = try await GitHubRepository.sourceChunk(source, snapshot: snapshot, entry: entry,
+                                                                  offset: offset, limit: CompanionCodeLimits.chunkBytes) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw Failure(409, "Indexed file is unavailable at the indexed revision.") }
+        }
+        try Task.checkCancellation()
+        let (currentSource, _) = try indexed(id, generation: generation)
+        guard currentSource == source else { throw Failure(409, "Source changed. Reload the index.") }
+        return result
+    }
+
     func file(source id: UUID, generation: String, entry ordinal: Int) async throws -> CompanionRepositoryFile {
         let (source, snapshot) = try indexed(id, generation: generation)
         guard snapshot.entries.indices.contains(ordinal), snapshot.entries[ordinal].kind == .file else {

@@ -9,6 +9,9 @@ struct RepositorySceneView: View {
     let rootName: String
     let selectedPath: String?
     @Binding var spacing: Double
+    let showCode: Bool
+    let selectedCode: String?
+    let previews: [String: String]
     let onSelect: (String) -> Void
 
     @State private var command = SceneCommand()
@@ -16,7 +19,7 @@ struct RepositorySceneView: View {
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             TreeCanvas(snapshot: snapshot, rootName: rootName, selectedPath: selectedPath,
-                       spacing: spacing, command: command, onSelect: onSelect)
+                       spacing: spacing, showCode: showCode, selectedCode: selectedCode, previews: previews, command: command, onSelect: onSelect)
                 .help("Drag to orbit. Shift-drag or scroll the trackpad to pan. Pinch or use the mouse wheel to zoom. Double-click a folder to expand or collapse it. If names overlap after orbiting, use Space branches in this view.")
             HStack(spacing: 6) {
                 Button { command = SceneCommand(.fit) } label: { Image(systemName: "viewfinder") }
@@ -50,6 +53,9 @@ private struct TreeCanvas: NSViewRepresentable {
     let rootName: String
     let selectedPath: String?
     let spacing: Double
+    let showCode: Bool
+    let selectedCode: String?
+    let previews: [String: String]
     let command: SceneCommand
     let onSelect: (String) -> Void
 
@@ -62,7 +68,7 @@ private struct TreeCanvas: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: RepositoryCanvas, context: Context) {
-        view.update(snapshot, rootName: rootName, selected: selectedPath, spacing: spacing, onSelect: onSelect)
+        view.update(snapshot, rootName: rootName, selected: selectedPath, spacing: spacing, showCode: showCode, selectedCode: selectedCode, previews: previews, onSelect: onSelect)
         view.apply(command)
     }
 }
@@ -81,6 +87,9 @@ private final class RepositoryCanvas: NSView {
     private var folderPaths = Set<String>()
     private var collapsed = Set<String>()
     private var selected: String?
+    private var showCode = false
+    private var selectedCode: String?
+    private var previews: [String: String] = [:]
     private var layoutTree = RepositoryTreeLayout(children: [:], expanded: [], labelWidth: { _ in 80 })
     private var surfaces = [RepositorySurface]()
     private var onSelect: ((String) -> Void)?
@@ -107,8 +116,16 @@ private final class RepositoryCanvas: NSView {
     private static let wireColor = NSColor(srgbRed: 0.43, green: 0.49, blue: 0.57, alpha: 0.70)
     private static let paper = NSColor(srgbRed: 0.74, green: 0.82, blue: 0.88, alpha: 0.64)
 
-    func update(_ snapshot: RepositorySnapshot, rootName: String, selected: String?, spacing: Double, onSelect: @escaping (String) -> Void) {
+    func update(_ snapshot: RepositorySnapshot, rootName: String, selected: String?, spacing: Double, showCode: Bool, selectedCode: String?, previews: [String: String], onSelect: @escaping (String) -> Void) {
         self.onSelect = onSelect
+        if self.previews != previews { self.previews = previews; needsDisplay = true }
+        let modeChanged = self.showCode != showCode
+        if modeChanged || self.selectedCode != selectedCode {
+            self.showCode = showCode
+            self.selectedCode = selectedCode
+            needsDisplay = true
+        }
+        if modeChanged && sourceID == snapshot.sourceID { rebuild() }
         let spacingChanged = self.spacing != spacing
         self.spacing = spacing
         if spacingChanged && sourceID == snapshot.sourceID && snapshotDate == snapshot.indexedAt && self.rootName == rootName {
@@ -150,7 +167,7 @@ private final class RepositoryCanvas: NSView {
     private func rebuild() {
         let rootWidth = RepositoryTreeLayout.labelWidth(rootName)
         layoutTree = RepositoryTreeLayout(children: children, expanded: folderPaths.subtracting(collapsed),
-                                          rootWidth: rootWidth, yaw: arrangementAngle.yaw, pitch: arrangementAngle.pitch, spacing: spacing)
+                                          rootWidth: rootWidth, yaw: arrangementAngle.yaw, pitch: arrangementAngle.pitch, spacing: spacing, readablePages: showCode)
         surfaces = layoutTree.surfaces(rootName: rootName, rootWidth: rootWidth, collapsed: collapsed,
                                        yaw: arrangementAngle.yaw, pitch: arrangementAngle.pitch)
         hits.removeAll(keepingCapacity: true)
@@ -278,15 +295,37 @@ private final class RepositoryCanvas: NSView {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.concatenate(face.transform)
+        let panelCode = surface.path.flatMap { path -> String? in
+            guard showCode else { return nil }
+            if path == selected, let selectedCode { return selectedCode }
+            return previews[path]
+        }
         let fill: NSColor
         switch surface.kind {
         case .root, .folderName: fill = Self.folderColor
         case .fileName: fill = Self.fileColor
-        case .page: fill = Self.paper
-        case .unavailable: fill = Self.wireColor
+        case .page:
+            fill = panelCode != nil
+                ? NSColor(srgbRed: 0.04, green: 0.06, blue: 0.1, alpha: 0.86) : Self.paper
+        case .unavailable:
+            fill = panelCode != nil ? NSColor(srgbRed: 0.04, green: 0.06, blue: 0.1, alpha: 0.86) : Self.wireColor
         }
         ctx.setFillColor(fill.cgColor)
         ctx.fill(face.rect)
+        if (surface.kind == .page || surface.kind == .unavailable), let panelCode {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byCharWrapping
+            paragraph.defaultTabInterval = 1.6
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: 0.32, weight: .regular),
+                .foregroundColor: NSColor.white,
+                .paragraphStyle: paragraph
+            ]
+            ctx.saveGState()
+            ctx.clip(to: face.rect)
+            (panelCode as NSString).draw(in: face.rect.insetBy(dx: 0.5, dy: 0.5), withAttributes: attributes)
+            ctx.restoreGState()
+        }
         if surface.path != nil, surface.path == selected {
             ctx.setStrokeColor(NSColor.systemYellow.cgColor)
             ctx.setLineWidth(1.6)

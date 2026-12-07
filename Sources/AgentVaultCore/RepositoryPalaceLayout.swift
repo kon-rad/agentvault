@@ -4,8 +4,8 @@ import simd
 /// Memory-palace layout of an indexed repository. Each folder is a room of constant height.
 /// Depth runs along +x: every room at one depth shares a column, and a room's children sit
 /// in the next column, spread along z around the parent so no two subtrees overlap.
-/// A room's files hang from its ceiling as a grid of rectangles whose height follows the
-/// physical line count. Y is up. Units are scene units, not points.
+/// A room's files hang from its ceiling as a grid of letter-proportioned pages.
+/// Long files are navigated as multiple pages. Y is up. Units are scene units, not points.
 public struct RepositoryPalaceLayout: Sendable {
     public typealias Point = SIMD3<Double>
 
@@ -16,7 +16,7 @@ public struct RepositoryPalaceLayout: Sendable {
         public let width: Double
         public let height: Double
         /// How many source lines fit on the face at the code line height.
-        public var visibleLines: Int { max(1, Int(height / RepositoryPalaceLayout.codeLineHeight)) }
+        public var visibleLines: Int { RepositoryCodePages.rows }
     }
 
     public struct Room: Sendable {
@@ -43,19 +43,15 @@ public struct RepositoryPalaceLayout: Sendable {
     public static let roomHeight = 22.0
     public static let panelWidth = 5.0
     public static let cellPitch = 7.5
-    public static let codeLineHeight = 0.22
+    public static let codeLineHeight = (panelWidth * 11 / 8.5) / Double(RepositoryCodePages.rows)
     public static let baseGap = 10.0
     static let minimumRoom = 16.0
     static let margin = 3.0
     static let ceilingInset = 1.0
 
-    /// 0.22 units per line to 60 lines (one page), then a smooth approach to the ceiling cap.
+    /// Code pages keep the same familiar paper proportions regardless of file length.
     public static func panelHeight(_ lines: Int?) -> Double {
-        let cap = roomHeight - 4
-        let page = 60 * codeLineHeight
-        let count = Double(max(0, lines ?? 0))
-        guard count > 60 else { return max(1.2, count * codeLineHeight) }
-        return page + (cap - page) * (1 - 60 / count)
+        panelWidth * 11 / 8.5
     }
 
     public init(children: [String: [RepositoryEntry]], rootName: String, spacing: Double = 1) {
