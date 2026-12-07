@@ -24,13 +24,15 @@ final class RepositoryWorkspace: ObservableObject {
     private let catalog: RepositoryIndexStore
     private let files: SnapshotFiles
     private let preferenceKey: String
+    private let githubIndex: @Sendable (RepositorySource) async throws -> RepositorySnapshot
     private var lookup: Task<Void, Never>?
     private var jobs: [UUID: Task<Void, Never>] = [:]
     private var catalogReadable = true
 
-    init(directory: URL) {
+    init(directory: URL, githubIndex: @escaping @Sendable (RepositorySource) async throws -> RepositorySnapshot = GitHubRepository.index) {
         catalog = RepositoryIndexStore(directory: directory)
         files = SnapshotFiles(directory: directory)
+        self.githubIndex = githubIndex
         preferenceKey = "code.selected." + directory.path
         do {
             sources = try catalog.loadSources()
@@ -121,7 +123,7 @@ final class RepositoryWorkspace: ObservableObject {
             do {
                 let result: RepositorySnapshot
                 switch source.kind {
-                case .github: result = try await GitHubRepository.index(source)
+                case .github: result = try await githubIndex(source)
                 case .local:
                     let worker = Task.detached(priority: .utility) { try RepositoryIndex.scanLocal(source) }
                     result = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }

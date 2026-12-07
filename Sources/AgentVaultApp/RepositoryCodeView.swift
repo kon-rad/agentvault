@@ -98,9 +98,9 @@ struct RepositoryCodeView: View {
                     HStack {
                         Text(source.location).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        if let revision = snapshot.revision { Text(String(revision.prefix(10))).monospaced() }
                         Text("\(snapshot.entries.count.formatted()) entries")
                         Text("Indexed \(snapshot.indexedAt.formatted())")
+                        Text(RepositoryRevisionDisplay.label(kind: source.kind, revision: snapshot.revision)).monospaced()
                     }
                     .font(.caption).foregroundStyle(.secondary).padding(8)
                 } else if workspace.loading || workspace.scanning.contains(source.id) {
