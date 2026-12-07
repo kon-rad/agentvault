@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class RepositoryRoomSession: ObservableObject {
     let scene = RepositoryRealityModel()
+    let interaction = NativeSpatialInteractionController()
     var name = ""
     @Published var selection: String?
     @Published var snapshot: RepositorySnapshot?
@@ -42,8 +43,13 @@ struct ImmersiveRepositoryView: View {
 
 private struct RepositoryRoomContent: View {
     @ObservedObject var room: RepositoryRoomSession
-    @StateObject private var interaction = NativeSpatialInteractionController()
+    @ObservedObject private var interaction: NativeSpatialInteractionController
     @Environment(\.dismissImmersiveSpace) private var dismiss
+
+    init(room: RepositoryRoomSession) {
+        self.room = room
+        self.interaction = room.interaction
+    }
 
     var body: some View {
         RealityView { content, attachments in
@@ -105,7 +111,7 @@ private struct RepositoryRoomContent: View {
                         VisionCodeInspector(client: client, snapshot: snapshot, entry: entry, kind: room.sourceKind) {
                             room.selection = nil
                         }
-                        .id(ImmersiveInspectorIdentity(source: snapshot.sourceID, indexedAt: snapshot.indexedAt, path: path))
+                        .id(ImmersiveInspectorIdentity(source: snapshot.sourceID, indexedAt: snapshot.indexedAt, revision: snapshot.revision, path: path))
                         .frame(width: 440, height: 300)
                     }
                 }.padding().glassBackgroundEffect()
@@ -139,5 +145,6 @@ private struct RepositoryRoomContent: View {
 private struct ImmersiveInspectorIdentity: Hashable {
     let source: UUID
     let indexedAt: Date
+    let revision: String?
     let path: String
 }

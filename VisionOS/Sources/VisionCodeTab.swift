@@ -29,12 +29,15 @@ struct VisionCodeTab: View {
                     Label("Refresh repositories", systemImage: "arrow.clockwise")
                 }.labelStyle(.iconOnly)
             }
-            if loading {
+            if let error, !repositories.isEmpty {
+                Text("Refresh failed: \(error)").font(.caption).foregroundStyle(.secondary)
+            }
+            if loading && repositories.isEmpty {
                 ProgressView("Reading repositories from Mac…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error {
+            } else if let error, repositories.isEmpty {
                 ContentUnavailableView("Couldn’t read repositories", systemImage: "macbook", description: Text(error))
             } else if let source = repositories.first(where: { $0.id == sourceID }) {
-                VisionCodeRepository(state: state, client: client, source: source)
+                VisionCodeRepository(state: state, client: client, source: source, refresh: refresh)
                     .id(source.id)
             } else {
                 ContentUnavailableView("No repositories yet", systemImage: "folder",
@@ -43,8 +46,7 @@ struct VisionCodeTab: View {
         }
         .padding(24)
         .task(id: refresh) {
-            state.codeRoom = nil
-            loading = true
+            loading = repositories.isEmpty
             error = nil
             do {
                 let catalog = try await client.codeRepositories()
@@ -65,6 +67,7 @@ private struct VisionCodeRepository: View {
     @StateObject private var room = RepositoryRoomSession()
     let client: VaultRemoteClient
     let source: CompanionRepository
+    let refresh: Int
     @State private var snapshot: RepositorySnapshot?
     @State private var error: String?
     @State private var query = ""
@@ -102,23 +105,35 @@ private struct VisionCodeRepository: View {
                             if !(state.isImmersiveOpen && state.activeSpatialScene == .code),
                                let path = room.selection, let entry = snapshot.entries.first(where: { $0.path == path }) {
                                 VisionCodeInspector(client: client, snapshot: snapshot, entry: entry, kind: source.kind) { room.selection = nil }
-                                    .id(InspectorIdentity(source: snapshot.sourceID, indexedAt: snapshot.indexedAt, path: path))
+                                    .id(InspectorIdentity(source: snapshot.sourceID, indexedAt: snapshot.indexedAt, revision: snapshot.revision, path: path))
                                     .frame(width: 300)
                             }
                         }
                     }
                 }
+                if let error { Text("Refresh failed: \(error)").font(.caption).foregroundStyle(.secondary) }
             } else if let error {
                 ContentUnavailableView("Index unavailable", systemImage: "folder.badge.questionmark", description: Text(error))
             } else {
                 ProgressView("Loading repository index…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task {
-            state.codeRoom = nil
+        .task(id: refresh) {
+            if snapshot == nil { state.codeRoom = nil }
             do {
                 let result = try await client.codeSnapshot(for: source.id)
                 try Task.checkCancellation()
+                if let previous = snapshot,
+                   (previous.sourceID != result.sourceID || previous.indexedAt != result.indexedAt || previous.revision != result.revision) {
+                    if let selected = room.selection, !result.entries.contains(where: { $0.path == selected }) { room.selection = nil }
+                    if !room.scope.isEmpty && !result.entries.contains(where: { $0.path == room.scope && $0.kind == .folder }) {
+                        room.scope = ""
+                        room.page = 0
+                    }
+                    let count = result.entries.lazy.filter { $0.parentPath == room.scope }.count
+                    room.page = min(room.page, max(0, (count - 1) / RepositoryDirectoryPage.limit))
+                }
+                error = nil
                 room.name = source.name
                 room.client = client
                 room.sourceKind = source.kind
@@ -141,6 +156,11 @@ private struct VisionCodeRepository: View {
                 }.prefix(80).map { $0 }) { entry in
                     Button(entry.path) {
                         room.selection = entry.path
+                        if !room.scene.focus(entry.path), let targetPage = room.scene.pageContaining(entry.path) {
+                            room.scope = RepositoryDirectoryPage.parent(of: entry.path)
+                            room.page = targetPage
+                            room.scene.focusAfterLoad = entry.path
+                        }
                         showFind = false
                     }
                 }
@@ -152,6 +172,7 @@ private struct VisionCodeRepository: View {
 private struct InspectorIdentity: Hashable {
     let source: UUID
     let indexedAt: Date
+    let revision: String?
     let path: String
 }
 
