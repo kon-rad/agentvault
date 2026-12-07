@@ -116,37 +116,6 @@ struct VisionRepositoryScene: View {
     }
 }
 
-private struct RepositoryDirectoryPage {
-    static let limit = 512
-    let children: [String: [RepositoryEntry]]
-    let entries: [RepositoryEntry]
-    let pages: Int
-
-    static func parent(of path: String) -> String {
-        path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
-    }
-
-    init(index: [String: [RepositoryEntry]], scope: String, page: Int) {
-        let immediate = index[scope] ?? []
-        pages = max(1, (immediate.count + Self.limit - 1) / Self.limit)
-        let start = min(max(0, page), pages - 1) * Self.limit
-        let roots = Array(immediate[start..<min(start + Self.limit, immediate.count)])
-        var groups = ["": roots]
-        var visible = roots
-        var cursor = 0
-        while cursor < visible.count {
-            let entry = visible[cursor]
-            cursor += 1
-            guard entry.kind == .folder, let nested = index[entry.path],
-                  nested.count <= Self.limit - visible.count else { continue }
-            groups[entry.path] = nested
-            visible.append(contentsOf: nested)
-        }
-        children = groups
-        entries = visible
-    }
-}
-
 /// Batches all pages and trunk segments, and packs labels into texture atlases. A single
 /// static triangle collider gives exact picks on the skewed nameplates and page faces.
 @MainActor
