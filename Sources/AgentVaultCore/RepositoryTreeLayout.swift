@@ -276,7 +276,7 @@ public struct RepositoryTreeLayout: Sendable {
         for (leaf, offset) in zip(leaves, solution.offsets) {
             plates.append(Plate(entry: leaf.entry, center: joint + right * offset, direction: right,
                                 width: leaf.width, pageHeight: leaf.height))
-            if !seedOnly {
+            if !seedOnly && !preReserved {
                 drawing.reserve(leaf.label.offsetBy(dx: offset, dy: 0))
                 drawing.reserve(leaf.page.offsetBy(dx: offset, dy: 0))
             }
