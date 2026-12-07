@@ -71,9 +71,32 @@ public struct RepositoryTreeLayout: Sendable {
         var drawing = ProjectedPacking()
         let root = camera.face(center: Point(0, -Self.labelHeight / 2, 0), right: camera.horizontal,
                                width: rootWidth, height: Self.labelHeight).bounds
-        drawing.reserve(root)
         var space = Occupancy()
         var pending = [(path: "", axis: Point.zero, angle: 0.0)]
+        var reservedFileRows = Set<String>()
+
+        // Reserve each expanded child's file row when placing its folder branch.
+        // Later siblings must move around that row, rather than pushing the row
+        // away from the child axis after the branch has already been fixed.
+        func childFileBounds(path: String, axis: Point) -> [CGRect] {
+            guard expanded.contains(path) else { return [] }
+            let entries = children[path] ?? []
+            let files = entries.filter { $0.kind != .folder }.sorted(by: Self.fileOrder)
+            guard !files.isEmpty else { return [] }
+            let folderCount = entries.filter { $0.kind == .folder }.count
+            let firstY = axis.y - Double(folderCount) * rowPitch / 2
+            let joint = Point(axis.x, firstY, axis.z)
+            return files.enumerated().flatMap { i, entry -> [CGRect] in
+                let anchor = joint + camera.horizontal * (Self.pageWidth / 2 + Double(i) * Self.pageWidth)
+                let name = RepositoryProjection.fileLabel(at: anchor, width: labelWidth(entry.name),
+                                                           height: Self.fileLabelHeight, rail: camera.horizontal,
+                                                           yaw: yaw, pitch: pitch).projected(by: camera).bounds
+                let height = max(1.2, readablePages ? Self.pageWidth * 11 / 8.5 : Self.pageHeight(entry.lineCount))
+                let page = camera.face(center: anchor + Point(0, height / 2, 0), right: camera.horizontal,
+                                       width: Self.pageWidth, height: height).bounds
+                return [name.insetBy(dx: -4, dy: -4), page.insetBy(dx: -4, dy: -4)]
+            }
+        }
         while let directory = pending.popLast() {
             let items = children[directory.path] ?? []
             let folders = items.filter { $0.kind == .folder }
@@ -83,7 +106,8 @@ public struct RepositoryTreeLayout: Sendable {
             let half = Double(max(0, stationCount - 1)) * rowPitch / 2
             // Leave room below the root title for the diagonal filename plates.
             // Without this clearance the packing pass pushes the whole row sideways.
-            let rootLead = files.isEmpty ? rowPitch : max(2 * rowPitch, 2 * Self.rowPitch)
+            let titleClearance = (rootWidth / 2 + Self.labelHeight) / max(0.2, abs(cos(pitch)))
+            let rootLead = files.isEmpty ? rowPitch : max(2 * rowPitch, 2 * Self.rowPitch, titleClearance)
             let firstY = directory.path.isEmpty ? axis.y + (stationCount == 0 ? 0 : rootLead) : axis.y - half
             let topY = directory.path.isEmpty ? axis.y : firstY - rowPitch / 2
             let bottomY = firstY + 2 * half + rowPitch / 2
@@ -98,37 +122,48 @@ public struct RepositoryTreeLayout: Sendable {
                 let joint = Point(axis.x, firstY, axis.z)
                 addFileRail(files, directory: directory.path, joint: joint, camera: camera, yaw: yaw,
                             pitch: pitch, seedOnly: seedOnly, arm: Self.pageWidth / 2,
-                            readablePages: readablePages, labelWidth: labelWidth, drawing: &drawing)
+                            readablePages: readablePages, preReserved: reservedFileRows.contains(directory.path),
+                            labelWidth: labelWidth, drawing: &drawing)
             }
+            // The diagonal filename bounds can overlap the title's bounding box
+            // despite the actual faces being clear. Reserve the title only after
+            // placing the root row; the root lead above provides physical clearance.
+            if directory.path.isEmpty && !seedOnly { drawing.reserve(root) }
 
             for (i, entry) in folders.enumerated() {
                 let angle = directory.angle + Double(i) * .pi / 7
                 let joint = Point(axis.x, firstY + Double(i + (files.isEmpty ? 0 : 1)) * rowPitch, axis.z)
                 let width = labelWidth(entry.name) + 16
                 let descendants = sizes[entry.path] ?? 0
+                let childHasFiles = expanded.contains(entry.path) && (children[entry.path] ?? []).contains { $0.kind != .folder }
                 let forkRadius = descendants == 0 ? 0 : 24 + 5 * log2(1 + Double(descendants))
                 let extensionLength = width / 2 + 50 * spacing + forkRadius * 0.75
                 let startDistance = minimumArm + width / 2
                 var best: (cost: Double, angle: Double, center: Point, tip: Point, direction: Point,
-                           boxes: [Occupancy.Box], screenBounds: CGRect)?
+                           boxes: [Occupancy.Box], screenBounds: CGRect, childFileBounds: [CGRect])?
                 // Keep the spiral bearing when clear. Nearby bearings give a short lateral
                 // escape when an arm points into the camera or across a wall of labels.
-                for offset in [0.0, Double.pi / 9, -Double.pi / 9] {
+                for offset in [0.0, Double.pi / 9, -Double.pi / 9, Double.pi, Double.pi + .pi / 9, Double.pi - .pi / 9] {
                     let bearing = angle + offset
                     let direction = Point(cos(bearing), 0, sin(bearing))
                     let ray = camera.position(direction)
-                    guard abs(ray.x) > 0.14 else { continue }
+                    guard abs(ray.x) > 0.14, !childHasFiles || ray.x > 0.14 else { continue }
                     let right = RepositoryProjection.readableRight(radial: direction, yaw: yaw)
                     let label = camera.face(center: joint, right: right, width: width, height: Self.labelHeight).bounds
                     let face = label.insetBy(dx: -4, dy: -4)
+                    // A child row extends to the right of its axis. Keep that axis
+                    // beyond the parent folder label in the arranged view.
+                    let childExtension = childHasFiles ? max(extensionLength, (face.width / 2 + 12) / ray.x) : extensionLength
                     var distance = startDistance
                     var attempts = 0
                     while true {
                         let rect = face.offsetBy(dx: ray.x * distance, dy: ray.y * distance)
-                        let exit = seedOnly ? 0 : drawing.escapeDistance(rect, along: ray)
+                        let center = joint + direction * distance
+                        let tip = center + direction * childExtension
+                        let childBounds = seedOnly ? [] : childFileBounds(path: entry.path, axis: tip)
+                        let exit = seedOnly ? 0 : max(drawing.escapeDistance(rect, along: ray),
+                                                       childBounds.map { drawing.escapeDistance($0, along: ray) }.max() ?? 0)
                         if exit == 0 {
-                            let center = joint + direction * distance
-                            let tip = center + direction * extensionLength
                             let boxes = Occupancy.footprint(center: center, direction: right, width: width,
                                                             tip: tip, forkRadius: forkRadius)
                             if seedOnly || space.score(boxes) == 0 || attempts >= 16 {
@@ -136,7 +171,7 @@ public struct RepositoryTreeLayout: Sendable {
                                                                        end: camera.position(tip))
                                 let cost = distance + (offset == 0 ? 0 : 30) + crossingCost
                                 if cost < (best?.cost ?? .infinity) {
-                                    best = (cost, bearing, center, tip, direction, boxes, rect)
+                                    best = (cost, bearing, center, tip, direction, boxes, rect, childBounds)
                                 }
                                 break
                             }
@@ -145,19 +180,23 @@ public struct RepositoryTreeLayout: Sendable {
                         if attempts >= 16 {
                             // Beyond the outer edge every previously placed face is clear.
                             // This jump bounds local probing even in a dense collinear run.
-                            distance += max(32, ProjectedPacking.exit(rect, from: drawing.extent, along: ray) + 2)
+                            let combined = childBounds.reduce(rect) { $0.union($1) }
+                            distance += max(32, ProjectedPacking.exit(combined, from: drawing.extent, along: ray) + 2)
                         } else {
                             distance += max(32, exit + 2)
                         }
                     }
                     if let best, best.cost <= startDistance + 1 { break }
                 }
-                // Among the three bearings at least one has a horizontal component > sin(20°)/2.
+                // The six bearings include both directions along the spiral, so a
+                // branch with a file row can choose a readable positive projection.
                 guard let chosen = best else { continue }
                 let tip = chosen.tip
                 if !seedOnly {
                     drawing.reserve(chosen.screenBounds)
                     drawing.reserveWire(from: camera.position(joint), to: camera.position(tip))
+                    for rect in chosen.childFileBounds { drawing.reserve(rect) }
+                    if !chosen.childFileBounds.isEmpty { reservedFileRows.insert(entry.path) }
                     space.reserve(chosen.boxes)
                 }
                 plates.append(Plate(entry: entry, center: chosen.center, direction: chosen.direction, width: width, pageHeight: 0))
@@ -181,7 +220,7 @@ public struct RepositoryTreeLayout: Sendable {
     }
 
     private mutating func addFileRail(_ files: [RepositoryEntry], directory: String, joint: Point,
-                                      camera: RepositoryProjection, yaw: Double, pitch: Double, seedOnly: Bool, arm: Double, readablePages: Bool,
+                                      camera: RepositoryProjection, yaw: Double, pitch: Double, seedOnly: Bool, arm: Double, readablePages: Bool, preReserved: Bool,
                                       labelWidth: (String) -> Double, drawing: inout ProjectedPacking) {
         let right = camera.horizontal
         let leaves = files.map { entry in
@@ -205,7 +244,7 @@ public struct RepositoryTreeLayout: Sendable {
         // the row always runs the same way so the order cannot reverse.
         let ray = CGPoint(x: 1, y: 0)
         var start = arm
-        if !seedOnly {
+        if !seedOnly && !preReserved {
             var attempts = 0
             while true {
                 var jump = 0.0
