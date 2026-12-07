@@ -7,6 +7,15 @@ final class RepositoryRoomSession: ObservableObject {
     let scene = RepositoryRealityModel()
     var name = ""
     @Published var selection: String?
+    @Published var scope = ""
+    @Published var page = 0
+    @Published var visualization = UserDefaults.standard.string(forKey: "code.visualization") ?? "Spiral Tree" {
+        didSet { UserDefaults.standard.set(visualization, forKey: "code.visualization") }
+    }
+    @Published var spacing = UserDefaults.standard.object(forKey: "code.spacing") as? Double ?? 1.0 {
+        didSet { UserDefaults.standard.set(spacing, forKey: "code.spacing") }
+    }
+    @Published var showCode = false
 }
 
 struct ImmersiveRepositoryView: View {
@@ -49,9 +58,19 @@ private struct RepositoryRoomContent: View {
             Attachment(id: "controls") {
                 VStack(spacing: 10) {
                     Text(room.name).font(.headline)
+                    if let selection = room.selection { Text(selection).font(.caption).lineLimit(1) }
                     Text("Pinch and drag to move · Pinch with both hands to scale and rotate")
                         .font(.caption)
                     HStack {
+                        Picker("Visualization", selection: $room.visualization) {
+                            Text("Spiral Tree").tag("Spiral Tree")
+                            Text("Memory Palace").tag("Memory Palace")
+                        }
+                        Slider(value: $room.spacing, in: 0.5...4) { Text("Folder spacing") }
+                            .frame(width: 180)
+                        if room.visualization == "Memory Palace" {
+                            Toggle("Show code", isOn: $room.showCode)
+                        }
                         Button("Recenter", systemImage: "viewfinder") {
                             interaction.reset()
                             room.scene.fit()

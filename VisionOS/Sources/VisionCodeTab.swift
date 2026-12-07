@@ -78,6 +78,18 @@ private struct VisionCodeRepository: View {
                         Text("\(snapshot.entries.count) entries · Indexed \(snapshot.indexedAt.formatted())")
                             .font(.caption).foregroundStyle(.secondary)
                         Spacer()
+                        Picker("Visualization", selection: $room.visualization) {
+                            Text("Spiral Tree").tag("Spiral Tree")
+                            Text("Memory Palace").tag("Memory Palace")
+                        }.pickerStyle(.segmented)
+                        HStack {
+                            Text("Spacing")
+                            Slider(value: $room.spacing, in: 0.5...4)
+                                .frame(width: 140)
+                        }.accessibilityLabel("Folder spacing")
+                        if room.visualization == "Memory Palace" {
+                            Toggle("Show code", isOn: $room.showCode)
+                        }
                         Button("Find path", systemImage: "magnifyingglass") { showFind = true }
                             .popover(isPresented: $showFind) { pathPicker(snapshot) }
                     }
@@ -85,11 +97,11 @@ private struct VisionCodeRepository: View {
                         ContentUnavailableView("Empty repository", systemImage: "folder")
                     } else {
                         HStack(spacing: 12) {
-                            VisionRepositoryScene(scene: room.scene, snapshot: snapshot, rootName: source.name, selectedPath: room.selection, inRoom: state.isImmersiveOpen && state.activeSpatialScene == .code) { room.selection = $0 }
+                            VisionRepositoryScene(scene: room.scene, snapshot: snapshot, rootName: source.name, selectedPath: room.selection, inRoom: state.isImmersiveOpen && state.activeSpatialScene == .code, visualization: room.visualization, spacing: room.spacing, showCode: room.showCode, client: client, scope: $room.scope, page: $room.page) { room.selection = $0 }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                             if let path = room.selection, let entry = snapshot.entries.first(where: { $0.path == path }) {
                                 VisionCodeInspector(client: client, snapshot: snapshot, entry: entry, kind: source.kind) { room.selection = nil }
-                                    .id(path)
+                                    .id(InspectorIdentity(source: snapshot.sourceID, indexedAt: snapshot.indexedAt, path: path))
                                     .frame(width: 300)
                             }
                         }
@@ -131,6 +143,12 @@ private struct VisionCodeRepository: View {
             }
         }.padding().frame(width: 450, height: 440)
     }
+}
+
+private struct InspectorIdentity: Hashable {
+    let source: UUID
+    let indexedAt: Date
+    let path: String
 }
 
 private struct VisionCodeInspector: View {

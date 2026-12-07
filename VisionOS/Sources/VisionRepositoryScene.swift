@@ -12,12 +12,19 @@ struct VisionRepositoryScene: View {
     let rootName: String
     let selectedPath: String?
     let inRoom: Bool
+    let visualization: String
+    let spacing: Double
+    let showCode: Bool
+    let client: VaultRemoteClient
+    @Binding var scope: String
+    @Binding var page: Int
     let onSelect: (String) -> Void
 
-    @State private var scope = ""
-    @State private var page = 0
     @State private var picked: String?
     @State private var dragStart: SIMD2<Float>?
+    @State private var coordinator: RepositoryPreviewCoordinator?
+    @State private var previews: [String: String] = [:]
+    @State private var previewRevision = 0
     @PhysicalMetric(from: .meters) private var pointsPerMeter: CGFloat = 1
 
     private struct Request: Hashable {
@@ -26,6 +33,17 @@ struct VisionRepositoryScene: View {
         let title: String
         let scope: String
         let page: Int
+        let visualization: String
+        let spacing: Double
+        let previewRevision: Int
+    }
+
+    private struct PreviewRequest: Hashable {
+        let source: UUID
+        let date: Date
+        let mode: String
+        let enabled: Bool
+        let paths: [String]
     }
 
     var body: some View {
@@ -94,11 +112,46 @@ struct VisionRepositoryScene: View {
                 Text("\(scene.visibleCount.formatted()) of \(snapshot.entries.count.formatted()) entries · Open a folder or find a path to explore further")
                     .font(.caption2).foregroundStyle(.secondary)
             }
+            if showCode && visualization == "Memory Palace" && scene.visibleFilePaths.count > 16 {
+                Text("Code previews are shown on the first 16 files in this view; select a file to inspect it.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
         }
-        .task(id: Request(source: snapshot.sourceID, date: snapshot.indexedAt, title: rootName, scope: scope, page: page)) {
-            await scene.load(snapshot, title: rootName, scope: scope, page: page)
+        .task(id: Request(source: snapshot.sourceID, date: snapshot.indexedAt, title: rootName, scope: scope, page: page, visualization: visualization, spacing: spacing, previewRevision: previewRevision)) {
+            await scene.load(snapshot, title: rootName, scope: scope, page: page, visualization: visualization, spacing: spacing, previews: previews)
             guard !Task.isCancelled else { return }
             if let path = selectedPath { scene.highlight(path) }
+        }
+        .task(id: PreviewRequest(source: snapshot.sourceID, date: snapshot.indexedAt, mode: visualization, enabled: showCode, paths: scene.visibleFilePaths)) {
+            let loader = coordinator ?? RepositoryPreviewCoordinator { snapshot, path in
+                try await client.codeFile(in: snapshot, path: path)
+            }
+            coordinator = loader
+            await loader.invalidate()
+            previews = [:]
+            previewRevision += 1
+            guard showCode, visualization == "Memory Palace" else { return }
+            let paths = Array(scene.visibleFilePaths.prefix(16))
+            let loaded = await withTaskGroup(of: (String, String)?.self, returning: [String: String].self) { group in
+                for path in paths {
+                    group.addTask {
+                        do {
+                            let file = try await loader.preview(in: snapshot, path: path)
+                            if let preview = file.preview {
+                                let body = preview.text.isEmpty ? "Empty file" : preview.text
+                                return (path, preview.truncated ? body + "\n[Partial preview]" : body)
+                            }
+                            return (path, file.notice ?? "Preview unavailable")
+                        } catch { return Task.isCancelled ? nil : (path, "Preview unavailable") }
+                    }
+                }
+                var result: [String: String] = [:]
+                for await item in group { if let (path, text) = item { result[path] = text } }
+                return result
+            }
+            guard !Task.isCancelled else { return }
+            previews = loaded
+            previewRevision += 1
         }
         .onChange(of: snapshot.sourceID) { scope = ""; page = 0; picked = nil }
         .onChange(of: selectedPath) {
@@ -124,6 +177,7 @@ final class RepositoryRealityModel: ObservableObject {
     @Published private(set) var error: String?
     @Published private(set) var visibleCount = 0
     @Published private(set) var pages = 1
+    @Published private(set) var visibleFilePaths: [String] = []
     let placement = Entity()
     let tree = Entity()
     private let content = Entity()
@@ -145,7 +199,7 @@ final class RepositoryRealityModel: ObservableObject {
         tree.addChild(selection)
     }
 
-    func load(_ snapshot: RepositorySnapshot, title: String, scope: String, page: Int) async {
+    func load(_ snapshot: RepositorySnapshot, title: String, scope: String, page: Int, visualization: String, spacing: Double, previews: [String: String]) async {
         loading = true
         error = nil
         do {
@@ -169,15 +223,32 @@ final class RepositoryRealityModel: ObservableObject {
                 indexedDate = snapshot.indexedAt
             }
             let chunk = RepositoryDirectoryPage(index: index, scope: scope, page: page)
+            visibleFilePaths = chunk.entries.filter { $0.kind == .file }.map(\.path)
             let name = scope.isEmpty ? title : String(scope.split(separator: "/").last ?? "")
+            if visualization == "Memory Palace" {
+                let layout = RepositoryPalaceLayout(children: chunk.children, rootName: name, spacing: spacing)
+                let result = try await VisionPalaceRenderer.build(layout: layout, previewText: previews)
+                try Task.checkCancellation()
+                content.children.removeAll()
+                selection.children.removeAll()
+                content.addChild(result.group)
+                faces = result.faces.map(RepositoryFace3D.init)
+                bounds = result.group.visualBounds(relativeTo: content)
+                visibleCount = chunk.entries.count
+                pages = chunk.pages
+                fit()
+                if let path = focusAfterLoad { _ = focus(path); focusAfterLoad = nil }
+                loading = false
+                return
+            }
             let expanded = Set(chunk.entries.lazy.filter { $0.kind == .folder }.map(\.path))
             let collapsed = expanded.filter { (index[$0]?.isEmpty == false) && chunk.children[$0] == nil }
             let rootWidth = RepositoryTreeLayout.labelWidth(name)
             let seed = RepositoryTreeLayout(children: chunk.children, expanded: expanded.subtracting(collapsed),
-                                            rootWidth: rootWidth, seedOnly: true)
+                                            rootWidth: rootWidth, seedOnly: true, spacing: spacing)
             let angle = RepositoryProjection.overview(seed.plates)
             let layout = RepositoryTreeLayout(children: chunk.children, expanded: expanded.subtracting(collapsed),
-                                              rootWidth: rootWidth, yaw: angle.yaw, pitch: angle.pitch)
+                                              rootWidth: rootWidth, yaw: angle.yaw, pitch: angle.pitch, spacing: spacing)
             let camera = RepositoryProjection(yaw: angle.yaw, pitch: angle.pitch)
             let surfaces = layout.surfaces(rootName: name, rootWidth: rootWidth, collapsed: collapsed,
                                            yaw: angle.yaw, pitch: angle.pitch)
@@ -339,6 +410,14 @@ private struct RepositoryFace3D {
     let width: Double
     /// Top-left, bottom-left, bottom-right, top-right, in model-space meters.
     let corners: [SIMD3<Float>]
+
+    init(_ face: VisionPalaceFace) {
+        path = face.path
+        title = face.title
+        folder = face.folder
+        width = face.width
+        corners = face.corners
+    }
 
     static func position(_ point: SIMD3<Double>, in camera: RepositoryProjection) -> SIMD3<Float> {
         let p = camera.position(point)
