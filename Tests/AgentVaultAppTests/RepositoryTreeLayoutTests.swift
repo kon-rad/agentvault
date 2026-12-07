@@ -16,6 +16,83 @@ final class RepositoryTreeLayoutTests: XCTestCase {
                                     labelWidth: { max(60, 18 + 8 * Double($0.count)) })
     }
 
+    func testFileRowsStartNearTheirOwnFolderAxesBeforeChildBranches() throws {
+        let entries: [RepositoryEntry] = [
+            .init(path: "readme", kind: .file, lineCount: 8),
+            .init(path: "src", kind: .folder),
+            .init(path: "src/main", kind: .file, lineCount: 8),
+            .init(path: "src/nested", kind: .folder),
+            .init(path: "src/nested/file", kind: .file, lineCount: 8)
+        ]
+        for spacing in [0.5, 1.0, 4.0] {
+            let layout = RepositoryTreeLayout(children: Dictionary(grouping: entries, by: \.parentPath),
+                                              expanded: ["src", "src/nested"], rootWidth: 120,
+                                              yaw: 0.34, pitch: 0.45, spacing: spacing,
+                                              labelWidth: { max(60, 18 + 8 * Double($0.count)) })
+            for parent in ["", "src", "src/nested"] {
+                let rail = try XCTUnwrap(layout.lines.first { $0.fileRailFor == parent })
+                let file = try XCTUnwrap(layout.plates.first { $0.entry.kind == .file && $0.entry.parentPath == parent })
+                XCTAssertLessThan(simd_distance(file.center, rail.start), 25, "File row should start near \(parent)'s axis at \(spacing)x")
+                let childFolders = layout.plates.filter { $0.entry.kind == .folder && $0.entry.parentPath == parent }
+                XCTAssertTrue(childFolders.allSatisfy { $0.center.y > rail.start.y }, "Files should precede child branches")
+            }
+        }
+    }
+
+    func testWideRootTitleDoesNotPushLongFileRowsAway() throws {
+        let files = (0..<6).map {
+            RepositoryEntry(path: "\($0)-" + String(repeating: "long-name-", count: 18) + ".swift", kind: .file, lineCount: 40)
+        }
+        for width in [120.0, 500.0] {
+            for (yaw, pitch) in [(0.1, 0.28), (0.34, 0.45), (1.3, -0.35)] {
+                let layout = RepositoryTreeLayout(children: ["": files], expanded: [], rootWidth: width,
+                                                  yaw: yaw, pitch: pitch, labelWidth: { 18 + 8 * Double($0.count) })
+                let rail = try XCTUnwrap(layout.lines.first { $0.fileRailFor == "" })
+                let first = try XCTUnwrap(layout.plates.first)
+                XCTAssertLessThan(simd_distance(first.center, rail.start), 25)
+                let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
+                let root = camera.face(center: Point(0, -RepositoryTreeLayout.labelHeight / 2, 0),
+                                       right: camera.horizontal, width: width, height: RepositoryTreeLayout.labelHeight)
+                for plate in layout.plates {
+                    let label = RepositoryProjection.fileLabel(at: plate.center, width: plate.width,
+                                                               height: RepositoryTreeLayout.fileLabelHeight,
+                                                               rail: plate.direction, yaw: yaw, pitch: pitch).projected(by: camera)
+                    XCTAssertFalse(overlaps(root, label), "Root title must remain clear at \(yaw), \(pitch)")
+                }
+            }
+        }
+    }
+
+    func testNestedLongFileRowsStayNearTheirParent() throws {
+        var entries: [RepositoryEntry] = []
+        for folder in ["alpha", "beta", "gamma"] {
+            entries.append(.init(path: folder, kind: .folder))
+            entries += (0..<6).map { .init(path: folder + "/\($0)-" + String(repeating: "long-name-", count: 8) + ".swift", kind: .file, lineCount: 40) }
+        }
+        let layout = tree(entries)
+        for folder in ["alpha", "beta", "gamma"] {
+            let rail = try XCTUnwrap(layout.lines.first { $0.fileRailFor == folder })
+            let first = try XCTUnwrap(layout.plates.first { $0.entry.parentPath == folder })
+            XCTAssertLessThan(simd_distance(first.center, rail.start), 25, "\(folder) file row is too far away")
+        }
+    }
+
+    func testManyFolderRowsRemainAttachedToTheirAxes() throws {
+        var entries: [RepositoryEntry] = []
+        for i in 0..<24 {
+            let folder = "folder-\(i)"
+            entries.append(.init(path: folder, kind: .folder))
+            entries += (0..<20).map { .init(path: "\(folder)/File\($0).swift", kind: .file, lineCount: 60) }
+        }
+        let layout = tree(entries)
+        for i in 0..<24 {
+            let folder = "folder-\(i)"
+            let rail = try XCTUnwrap(layout.lines.first { $0.fileRailFor == folder })
+            let first = try XCTUnwrap(layout.plates.first { $0.entry.parentPath == folder })
+            XCTAssertLessThan(simd_distance(first.center, rail.start), 25)
+        }
+    }
+
     func testSharedSurfaceBuilderKeepsFileNameAndPageAttachedToTheSameRailTick() throws {
         let result = tree([.init(path: "Sources", kind: .folder),
                            .init(path: "Sources/Main.swift", kind: .file, lineCount: 60),
@@ -133,6 +210,9 @@ final class RepositoryTreeLayoutTests: XCTestCase {
                             kind: .file, lineCount: 120)
         }
         let result = tree(entries)
+        let rail = try XCTUnwrap(result.lines.first { $0.fileRailFor == "" })
+        let first = try XCTUnwrap(result.plates.first)
+        XCTAssertLessThan(simd_distance(first.center, rail.start), 25, "Long names should not move the row far from its parent")
         let right = RepositoryProjection(yaw: 0.34, pitch: 0.45).horizontal
         let xs = result.plates.map { simd_dot($0.center, right) }.sorted()
         XCTAssertEqual(xs.count, entries.count)
@@ -183,10 +263,12 @@ final class RepositoryTreeLayoutTests: XCTestCase {
             XCTAssertEqual(result.plates.count, entries.count)
             let h = RepositoryTreeLayout.labelHeight
             var faces = [camera.face(center: Point(0,-h/2,0), right: camera.horizontal, width: 120, height: h)]
+            var names = ["root"]
             for plate in result.plates {
                 if plate.entry.kind == .folder {
                     let right = RepositoryProjection.readableRight(radial: plate.direction, yaw: yaw)
                     faces.append(camera.face(center: plate.center, right: right, width: plate.width, height: h))
+                    names.append("folder " + plate.entry.path)
                 } else {
                     let label = RepositoryProjection.fileLabel(at: plate.center, width: plate.width, height: RepositoryTreeLayout.fileLabelHeight,
                                                                rail: plate.direction, yaw: yaw, pitch: pitch)
@@ -194,13 +276,18 @@ final class RepositoryTreeLayoutTests: XCTestCase {
                     let lineAngle = atan2(label.transform.b, label.transform.a)
                     XCTAssertEqual(lineAngle, -.pi / 4, accuracy: 1e-7)
                     faces.append(label)
+                    names.append("name " + plate.entry.path)
                     let ph = max(1.2, plate.pageHeight)
                     faces.append(camera.face(center: plate.center + Point(0, ph/2, 0), right: plate.direction,
                                              width: RepositoryTreeLayout.pageWidth, height: ph))
+                    names.append("page " + plate.entry.path)
                 }
             }
             for i in faces.indices {
-                XCTAssertFalse(faces[..<i].contains { overlaps(faces[i], $0) }, "Overlap at yaw \(yaw), pitch \(pitch)")
+                if let j = (0..<i).first(where: { overlaps(faces[i], faces[$0]) }) {
+                    XCTFail("Overlap at yaw \(yaw), pitch \(pitch): \(names[i]) with \(names[j])")
+                    return
+                }
             }
         }
     }
