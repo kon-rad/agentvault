@@ -35,12 +35,19 @@ extension RepositoryTreeLayout {
                                            width: rootWidth, height: height)
         var surfaces = [RepositorySurface(path: nil, title: rootName, kind: .root, geometry: rootFace)]
         surfaces.reserveCapacity(plates.count * 2 + 1)
+        let rails = Dictionary(uniqueKeysWithValues: lines.compactMap { line in line.fileRailFor.map { ($0, line) } })
+        if let rail = rails[""] {
+            let center = rail.start - rootRight * (rootWidth / 2 + RepositoryPageMetrics.axisGap)
+            surfaces.append(RepositorySurface(path: nil, title: rootName, kind: .root, geometry: RepositoryWorldFace(center: center, right: rootRight, width: rootWidth, height: height)))
+        }
         for plate in plates {
             let entry = plate.entry
             if entry.kind == .folder {
-                let right = RepositoryProjection.readableRight(radial: plate.direction, yaw: yaw)
+                let rail = rails[entry.path]
+                let right = rail == nil ? RepositoryProjection.readableRight(radial: plate.direction, yaw: yaw) : rootRight
                 let title = (collapsed.contains(entry.path) ? "▸ " : "▾ ") + entry.name
-                let face = RepositoryWorldFace(center: plate.center, right: right, width: plate.width, height: height)
+                let center = rail.map { $0.start - right * (plate.width / 2 + RepositoryPageMetrics.axisGap) } ?? plate.center
+                let face = RepositoryWorldFace(center: center, right: right, width: plate.width, height: height)
                 surfaces.append(RepositorySurface(path: entry.path, title: title, kind: .folderName, geometry: face))
             } else {
                 let label = RepositoryProjection.fileLabel(at: plate.center, width: plate.width, height: RepositoryTreeLayout.fileLabelHeight,

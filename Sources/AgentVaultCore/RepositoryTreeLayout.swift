@@ -22,15 +22,13 @@ public struct RepositoryTreeLayout: Sendable {
     public private(set) var plates: [Plate] = []
     public private(set) var lines: [Segment] = []
     static let rowPitch = 36.0
-    static let pageWidth = 20.0
+    static let pageWidth = RepositoryPageMetrics.width
     static let minimumArm = 78.0
     static let labelHeight = 20.0
-    // A 14-unit diagonal nameplate fits on a 20-unit file pitch without touching
+    // A 14-unit diagonal nameplate fits on the file pitch without touching
     // the next parallel nameplate; folder labels retain their original height.
     static let fileLabelHeight = 14.0
 
-    // Linear for the first two Letter-sized pages. Larger files approach a four-page
-    // visual ceiling while their exact physical line count remains in the inspector.
     /// Files read in alphabetical order, ignoring case, with the full path as a stable tie-break.
     static func fileOrder(_ a: RepositoryEntry, _ b: RepositoryEntry) -> Bool {
         let x = a.name.lowercased().utf8, y = b.name.lowercased().utf8
@@ -39,10 +37,7 @@ public struct RepositoryTreeLayout: Sendable {
     }
 
     static func pageHeight(_ count: Int?) -> Double {
-        let reference = pageWidth * 11 / 8.5
-        let pages = Double(max(0, count ?? 0)) / 60
-        guard pages > 2 else { return reference * pages }
-        return reference * (2 + 2 * ((pages - 2) / pages))
+        RepositoryPageMetrics.height(lineCount: count)
     }
 
     public init(children: [String: [RepositoryEntry]], expanded: Set<String>, rootWidth: Double = 100,
@@ -89,16 +84,23 @@ public struct RepositoryTreeLayout: Sendable {
                 let files = entries.filter { $0.kind != .folder }.sorted(by: Self.fileOrder)
                 let folderCount = entries.filter { $0.kind == .folder }.count
                 let joint = Point(0, -Double(folderCount) * rowPitch / 2, 0)
-                base = files.enumerated().flatMap { i, entry -> [CGRect] in
-                    let anchor = joint + camera.horizontal * (Self.pageWidth / 2 + Double(i) * Self.pageWidth)
+                var bounds = files.enumerated().flatMap { i, entry -> [CGRect] in
+                    let anchor = joint + camera.horizontal * (Self.pageWidth / 2 + RepositoryPageMetrics.axisGap + Double(i) * Self.pageWidth)
                     let name = RepositoryProjection.fileLabel(at: anchor, width: labelWidth(entry.name),
                                                                height: Self.fileLabelHeight, rail: camera.horizontal,
                                                                yaw: yaw, pitch: pitch).projected(by: camera).bounds
-                    let height = max(1.2, readablePages ? Self.pageWidth * 11 / 8.5 : Self.pageHeight(entry.lineCount))
+                    let height = RepositoryPageMetrics.height(lineCount: entry.lineCount, readableCode: readablePages)
                     let page = camera.face(center: anchor + Point(0, height / 2, 0), right: camera.horizontal,
                                            width: Self.pageWidth, height: height).bounds
                     return [name.insetBy(dx: -4, dy: -4), page.insetBy(dx: -4, dy: -4)]
                 }
+                if !files.isEmpty {
+                    let name = path.split(separator: "/").last.map(String.init) ?? path
+                    let width = labelWidth(name) + 16
+                    let center = joint - camera.horizontal * (width / 2 + RepositoryPageMetrics.axisGap)
+                    bounds.append(camera.face(center: center, right: camera.horizontal, width: width, height: Self.labelHeight).bounds.insetBy(dx: -4, dy: -4))
+                }
+                base = bounds
                 fileBoundsAtOrigin[path] = base
             }
             let projected = camera.position(axis)
@@ -128,14 +130,20 @@ public struct RepositoryTreeLayout: Sendable {
             if !files.isEmpty {
                 let joint = Point(axis.x, firstY, axis.z)
                 addFileRail(files, directory: directory.path, joint: joint, camera: camera, yaw: yaw,
-                            pitch: pitch, seedOnly: seedOnly, arm: Self.pageWidth / 2,
+                            pitch: pitch, seedOnly: seedOnly, arm: Self.pageWidth / 2 + RepositoryPageMetrics.axisGap,
                             readablePages: readablePages, preReserved: reservedFileRows.contains(directory.path),
                             labelWidth: labelWidth, drawing: &drawing)
             }
             // The diagonal filename bounds can overlap the title's bounding box
             // despite the actual faces being clear. Reserve the title only after
             // placing the root row; the root lead above provides physical clearance.
-            if directory.path.isEmpty && !seedOnly { drawing.reserve(root) }
+            if directory.path.isEmpty && !seedOnly {
+                drawing.reserve(root)
+                if !files.isEmpty {
+                    let row = Point(axis.x, firstY, axis.z) - camera.horizontal * (rootWidth / 2 + RepositoryPageMetrics.axisGap)
+                    drawing.reserve(camera.face(center: row, right: camera.horizontal, width: rootWidth, height: Self.labelHeight).bounds)
+                }
+            }
 
             for (i, entry) in folders.enumerated() {
                 let angle = directory.angle + Double(i) * .pi / 7
@@ -234,7 +242,7 @@ public struct RepositoryTreeLayout: Sendable {
         let right = camera.horizontal
         let leaves = files.map { entry in
             let width = labelWidth(entry.name)
-            let height = readablePages ? Self.pageWidth * 11 / 8.5 : Self.pageHeight(entry.lineCount)
+            let height = RepositoryPageMetrics.height(lineCount: entry.lineCount, readableCode: readablePages)
             let pageHeight = max(1.2, height)
             let label = RepositoryProjection.fileLabel(at: joint, width: width, height: Self.fileLabelHeight,
                                                        rail: right, yaw: yaw, pitch: pitch).projected(by: camera)

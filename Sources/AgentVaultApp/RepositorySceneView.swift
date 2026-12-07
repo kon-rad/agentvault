@@ -107,6 +107,7 @@ private final class RepositoryCanvas: NSView {
     private var lastDrag = CGPoint.zero
     private var didDrag = false
     private var pendingFit = true
+    private var initialPageScale = true
     private var focusPath: String?
     private var lastFocusSize: CGSize?
 
@@ -143,6 +144,7 @@ private final class RepositoryCanvas: NSView {
             }
             folderPaths = Set(snapshot.entries.lazy.filter { $0.kind == .folder }.map(\.path))
             if switched {
+                initialPageScale = true
                 collapsed.removeAll()
                 self.selected = nil
                 focusPath = nil
@@ -248,6 +250,11 @@ private final class RepositoryCanvas: NSView {
         if pendingFit && bounds.width > 5 && bounds.height > 5 {
             pendingFit = false
             fit()
+            if initialPageScale, let plate = layoutTree.plates.first(where: { $0.entry.kind != .folder }) {
+                let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
+                center(on: camera.position(plate.center), scale: max(scale, 200.0 / RepositoryPageMetrics.width))
+            }
+            initialPageScale = false
         } else if let focusPath, bounds.size != lastFocusSize, bounds.width > 5, bounds.height > 5 {
             // SwiftUI may finish laying out the inspector after processing Find Path. Frame
             // the complete label and page against the actual remaining canvas bounds.
@@ -315,9 +322,9 @@ private final class RepositoryCanvas: NSView {
         if (surface.kind == .page || surface.kind == .unavailable), let panelCode {
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byCharWrapping
-            paragraph.defaultTabInterval = 1.6
+            paragraph.defaultTabInterval = 5.0
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedSystemFont(ofSize: 0.32, weight: .regular),
+                .font: NSFont.monospacedSystemFont(ofSize: 1.0, weight: .regular),
                 .foregroundColor: NSColor.white,
                 .paragraphStyle: paragraph
             ]

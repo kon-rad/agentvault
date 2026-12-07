@@ -60,7 +60,7 @@ private struct RepositoryRoomContent: View {
             origin.position = [0, 1.35, -1.9]
             origin.addChild(interaction.root)
             interaction.root.addChild(room.scene.placement)
-            room.scene.setViewport([1.35, 0.9])
+            room.scene.setViewport([1.35, 0.9], immersive: true)
             content.add(origin)
             interaction.install(in: content)
             if let deck = attachments.entity(for: "controls") {
