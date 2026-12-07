@@ -211,13 +211,13 @@ private enum PalaceCodePanels {
         let image = UIGraphicsImageRenderer(size: CGSize(width: columns * tile, height: rows * tile), format: format).image { context in
             for (index, (_, code)) in faces.enumerated() {
                 let rect = CGRect(x: (index % columns) * tile, y: (index / columns) * tile, width: tile, height: tile)
-                context.cgContext.setFillColor(UIColor(white: 0.94, alpha: 1).cgColor)
+                context.cgContext.setFillColor(UIColor(red: 0.04, green: 0.06, blue: 0.1, alpha: 0.82).cgColor)
                 context.cgContext.fill(rect)
                 context.cgContext.saveGState()
                 context.cgContext.clip(to: rect.insetBy(dx: 5, dy: 5))
                 let attributes: [NSAttributedString.Key: Any] = [
                     .font: UIFont.monospacedSystemFont(ofSize: 10, weight: .regular),
-                    .foregroundColor: UIColor(white: 0.12, alpha: 1)
+                    .foregroundColor: UIColor(white: 0.92, alpha: 1)
                 ]
                 let input = String(code.prefix(4096))
                 let lines = input.split(separator: "\n", omittingEmptySubsequences: false)

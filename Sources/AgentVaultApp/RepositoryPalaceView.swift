@@ -383,7 +383,7 @@ final class PalaceCoordinator: NSObject {
                                                        .foregroundColor: NSColor(white: 0.92, alpha: 1)]
             let lineHeight = RepositoryPalaceLayout.codeLineHeight * Self.pixelsPerUnit
             var y = 2.0
-            (state.panel.entry.name as NSString).draw(at: CGPoint(x: 3, y: y), withAttributes: header)
+            ((state.panel.entry.name + " [preview]") as NSString).draw(at: CGPoint(x: 3, y: y), withAttributes: header)
             y += lineHeight
             let columns = Int(rect.width / 6.3)
             for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
