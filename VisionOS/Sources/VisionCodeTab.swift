@@ -97,9 +97,10 @@ private struct VisionCodeRepository: View {
                         ContentUnavailableView("Empty repository", systemImage: "folder")
                     } else {
                         HStack(spacing: 12) {
-                            VisionRepositoryScene(scene: room.scene, snapshot: snapshot, rootName: source.name, selectedPath: room.selection, inRoom: state.isImmersiveOpen && state.activeSpatialScene == .code, visualization: room.visualization, spacing: room.spacing, showCode: room.showCode, client: client, scope: $room.scope, page: $room.page) { room.selection = $0 }
+                            VisionRepositoryScene(scene: room.scene, snapshot: snapshot, rootName: source.name, selectedPath: room.selection, inRoom: state.isImmersiveOpen && state.activeSpatialScene == .code, isManipulating: room.isManipulating, visualization: room.visualization, spacing: room.spacing, showCode: room.showCode, client: client, scope: $room.scope, page: $room.page) { room.selection = $0 }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            if let path = room.selection, let entry = snapshot.entries.first(where: { $0.path == path }) {
+                            if !(state.isImmersiveOpen && state.activeSpatialScene == .code),
+                               let path = room.selection, let entry = snapshot.entries.first(where: { $0.path == path }) {
                                 VisionCodeInspector(client: client, snapshot: snapshot, entry: entry, kind: source.kind) { room.selection = nil }
                                     .id(InspectorIdentity(source: snapshot.sourceID, indexedAt: snapshot.indexedAt, path: path))
                                     .frame(width: 300)
@@ -119,6 +120,9 @@ private struct VisionCodeRepository: View {
                 let result = try await client.codeSnapshot(for: source.id)
                 try Task.checkCancellation()
                 room.name = source.name
+                room.client = client
+                room.sourceKind = source.kind
+                room.snapshot = result
                 snapshot = result
                 state.codeRoom = result.entries.isEmpty ? nil : room
             } catch {
@@ -151,7 +155,7 @@ private struct InspectorIdentity: Hashable {
     let path: String
 }
 
-private struct VisionCodeInspector: View {
+struct VisionCodeInspector: View {
     let client: VaultRemoteClient
     let snapshot: RepositorySnapshot
     let entry: RepositoryEntry

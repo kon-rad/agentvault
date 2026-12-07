@@ -12,6 +12,7 @@ struct VisionRepositoryScene: View {
     let rootName: String
     let selectedPath: String?
     let inRoom: Bool
+    let isManipulating: Bool
     let visualization: String
     let spacing: Double
     let showCode: Bool
@@ -36,14 +37,18 @@ struct VisionRepositoryScene: View {
         let visualization: String
         let spacing: Double
         let previewRevision: Int
+        let isManipulating: Bool
     }
 
     private struct PreviewRequest: Hashable {
         let source: UUID
         let date: Date
+        let revision: String?
         let mode: String
         let enabled: Bool
-        let paths: [String]
+        let scope: String
+        let page: Int
+        let selected: String?
     }
 
     var body: some View {
@@ -113,25 +118,50 @@ struct VisionRepositoryScene: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
             if showCode && visualization == "Memory Palace" && scene.visibleFilePaths.count > 16 {
-                Text("Code previews are shown on the first 16 files in this view; select a file to inspect it.")
+                Text("Code previews are limited to 16 files in this view, including the selected file.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .task(id: Request(source: snapshot.sourceID, date: snapshot.indexedAt, title: rootName, scope: scope, page: page, visualization: visualization, spacing: spacing, previewRevision: previewRevision)) {
+        .task(id: Request(source: snapshot.sourceID, date: snapshot.indexedAt, title: rootName, scope: scope, page: page, visualization: visualization, spacing: spacing, previewRevision: previewRevision, isManipulating: isManipulating)) {
+            guard !isManipulating else { return }
             await scene.load(snapshot, title: rootName, scope: scope, page: page, visualization: visualization, spacing: spacing, previews: previews)
             guard !Task.isCancelled else { return }
             if let path = selectedPath { scene.highlight(path) }
         }
-        .task(id: PreviewRequest(source: snapshot.sourceID, date: snapshot.indexedAt, mode: visualization, enabled: showCode, paths: scene.visibleFilePaths)) {
+        .task(id: PreviewRequest(source: snapshot.sourceID, date: snapshot.indexedAt,
+                                 revision: snapshot.revision, mode: visualization, enabled: showCode,
+                                 scope: scope, page: page, selected: selectedPath)) {
             let loader = coordinator ?? RepositoryPreviewCoordinator { snapshot, path in
                 try await client.codeFile(in: snapshot, path: path)
             }
             coordinator = loader
             await loader.invalidate()
+            guard !Task.isCancelled else { return }
             previews = [:]
             previewRevision += 1
             guard showCode, visualization == "Memory Palace" else { return }
-            let paths = Array(scene.visibleFilePaths.prefix(16))
+
+            // Reconstruct the exact bounded page from this request, rather than reading
+            // scene.visibleFilePaths, which can still describe the previous page.
+            let requestScope = scope
+            let requestPage = page
+            let selection = selectedPath
+            let worker = Task.detached(priority: .userInitiated) {
+                var groups = Dictionary(grouping: snapshot.entries, by: \.parentPath)
+                for key in Array(groups.keys) {
+                    groups[key]?.sort { $0.path.utf8.lexicographicallyPrecedes($1.path.utf8) }
+                }
+                let chunk = RepositoryDirectoryPage(index: groups, scope: requestScope, page: requestPage)
+                let files = chunk.entries.filter { $0.kind == .file }.map(\.path)
+                if let selection, files.contains(selection) {
+                    return [selection] + files.filter { $0 != selection }.prefix(15)
+                }
+                return Array(files.prefix(16))
+            }
+            let paths = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            previews = Dictionary(uniqueKeysWithValues: paths.map { ($0, "Loading preview…") })
+            previewRevision += 1
             let loaded = await withTaskGroup(of: (String, String)?.self, returning: [String: String].self) { group in
                 for path in paths {
                     group.addTask {
@@ -139,10 +169,10 @@ struct VisionRepositoryScene: View {
                             let file = try await loader.preview(in: snapshot, path: path)
                             if let preview = file.preview {
                                 let body = preview.text.isEmpty ? "Empty file" : preview.text
-                                return (path, preview.truncated ? body + "\n[Partial preview]" : body)
+                                return (path, preview.truncated ? "[Partial preview]\n" + body : body)
                             }
                             return (path, file.notice ?? "Preview unavailable")
-                        } catch { return Task.isCancelled ? nil : (path, "Preview unavailable") }
+                        } catch { return Task.isCancelled ? nil : (path, "Preview unavailable. Check the Mac connection or refresh the index.") }
                     }
                 }
                 var result: [String: String] = [:]
@@ -152,6 +182,9 @@ struct VisionRepositoryScene: View {
             guard !Task.isCancelled else { return }
             previews = loaded
             previewRevision += 1
+        }
+        .onDisappear {
+            if let coordinator { Task { await coordinator.invalidate() } }
         }
         .onChange(of: snapshot.sourceID) { scope = ""; page = 0; picked = nil }
         .onChange(of: selectedPath) {

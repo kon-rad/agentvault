@@ -1,3 +1,4 @@
+import AgentVaultCore
 import AgentVaultTimeline
 import RealityKit
 import SwiftUI
@@ -7,6 +8,9 @@ final class RepositoryRoomSession: ObservableObject {
     let scene = RepositoryRealityModel()
     var name = ""
     @Published var selection: String?
+    @Published var snapshot: RepositorySnapshot?
+    var client: VaultRemoteClient?
+    var sourceKind: RepositorySource.Kind = .local
     @Published var scope = ""
     @Published var page = 0
     @Published var visualization = UserDefaults.standard.string(forKey: "code.visualization") ?? "Spiral Tree" {
@@ -16,6 +20,7 @@ final class RepositoryRoomSession: ObservableObject {
         didSet { UserDefaults.standard.set(spacing, forKey: "code.spacing") }
     }
     @Published var showCode = false
+    @Published var isManipulating = false
 }
 
 struct ImmersiveRepositoryView: View {
@@ -47,7 +52,6 @@ private struct RepositoryRoomContent: View {
             origin.addChild(interaction.root)
             interaction.root.addChild(room.scene.placement)
             room.scene.setViewport([1.35, 0.9])
-            room.scene.fit()
             content.add(origin)
             interaction.install(in: content)
             if let deck = attachments.entity(for: "controls") {
@@ -61,6 +65,24 @@ private struct RepositoryRoomContent: View {
                     if let selection = room.selection { Text(selection).font(.caption).lineLimit(1) }
                     Text("Pinch and drag to move · Pinch with both hands to scale and rotate")
                         .font(.caption)
+                    HStack {
+                        if !room.scope.isEmpty {
+                            Button("Up", systemImage: "arrow.up") {
+                                room.scope = RepositoryDirectoryPage.parent(of: room.scope)
+                                room.page = 0
+                            }
+                        }
+                        if let path = room.selection, room.scene.isFolder(path), path != room.scope {
+                            Button("Open folder") { room.scope = path; room.page = 0 }
+                        }
+                        if room.scene.pages > 1 {
+                            Button("Previous page", systemImage: "chevron.left") { room.page = max(0, room.page - 1) }
+                                .disabled(room.page == 0).labelStyle(.iconOnly)
+                            Text("\(room.page + 1) / \(room.scene.pages)").font(.caption.monospacedDigit())
+                            Button("Next page", systemImage: "chevron.right") { room.page = min(room.scene.pages - 1, room.page + 1) }
+                                .disabled(room.page >= room.scene.pages - 1).labelStyle(.iconOnly)
+                        }
+                    }
                     HStack {
                         Picker("Visualization", selection: $room.visualization) {
                             Text("Spiral Tree").tag("Spiral Tree")
@@ -77,6 +99,15 @@ private struct RepositoryRoomContent: View {
                         }
                         Button("Exit immersive space") { Task { await dismiss() } }
                     }
+                    if let client = room.client, let snapshot = room.snapshot,
+                       let path = room.selection,
+                       let entry = snapshot.entries.first(where: { $0.path == path }) {
+                        VisionCodeInspector(client: client, snapshot: snapshot, entry: entry, kind: room.sourceKind) {
+                            room.selection = nil
+                        }
+                        .id(ImmersiveInspectorIdentity(source: snapshot.sourceID, indexedAt: snapshot.indexedAt, path: path))
+                        .frame(width: 440, height: 300)
+                    }
                 }.padding().glassBackgroundEffect()
             }
         }
@@ -90,6 +121,23 @@ private struct RepositoryRoomContent: View {
             let local = tap.convert(tap.location3D, from: .local, to: interaction.root)
             if interaction.shouldFocus(target: path, point: local) { interaction.focus(on: local) }
         })
-        .onDisappear { interaction.stop() }
+        .onChange(of: interaction.isManipulating) { _, active in
+            room.isManipulating = active
+        }
+        .onDisappear {
+            room.isManipulating = false
+            interaction.stop()
+            // A RealityKit entity has one parent. Do not remove it if the window
+            // has already reclaimed it during system-driven dismissal.
+            if room.scene.placement.parent === interaction.root {
+                room.scene.placement.removeFromParent()
+            }
+        }
     }
+}
+
+private struct ImmersiveInspectorIdentity: Hashable {
+    let source: UUID
+    let indexedAt: Date
+    let path: String
 }
