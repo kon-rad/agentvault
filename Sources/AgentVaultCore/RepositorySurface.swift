@@ -43,7 +43,7 @@ extension RepositoryTreeLayout {
                 let face = RepositoryWorldFace(center: plate.center, right: right, width: plate.width, height: height)
                 surfaces.append(RepositorySurface(path: entry.path, title: title, kind: .folderName, geometry: face))
             } else {
-                let label = RepositoryProjection.fileLabel(at: plate.center, width: plate.width, height: height,
+                let label = RepositoryProjection.fileLabel(at: plate.center, width: plate.width, height: RepositoryTreeLayout.fileLabelHeight,
                                                           rail: plate.direction, yaw: yaw, pitch: pitch)
                 surfaces.append(RepositorySurface(path: entry.path, title: entry.name, kind: .fileName, geometry: label))
                 let paperHeight = max(1.2, plate.pageHeight)

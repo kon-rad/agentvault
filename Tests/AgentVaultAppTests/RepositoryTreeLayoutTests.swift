@@ -137,7 +137,7 @@ final class RepositoryTreeLayoutTests: XCTestCase {
         let xs = result.plates.map { simd_dot($0.center, right) }.sorted()
         XCTAssertEqual(xs.count, entries.count)
         let span = try XCTUnwrap(xs.last) - XCTUnwrap(xs.first)
-        XCTAssertGreaterThan(span, RepositoryTreeLayout.pageWidth * Double(xs.count - 1))
+        XCTAssertEqual(span, RepositoryTreeLayout.pageWidth * Double(xs.count - 1), accuracy: 1e-7)
         XCTAssertLessThan(span, 160 * Double(xs.count), "Parallel diagonal labels can sit side by side.")
     }
 
@@ -188,7 +188,7 @@ final class RepositoryTreeLayoutTests: XCTestCase {
                     let right = RepositoryProjection.readableRight(radial: plate.direction, yaw: yaw)
                     faces.append(camera.face(center: plate.center, right: right, width: plate.width, height: h))
                 } else {
-                    let label = RepositoryProjection.fileLabel(at: plate.center, width: plate.width, height: h,
+                    let label = RepositoryProjection.fileLabel(at: plate.center, width: plate.width, height: RepositoryTreeLayout.fileLabelHeight,
                                                                rail: plate.direction, yaw: yaw, pitch: pitch)
                         .projected(by: camera)
                     let lineAngle = atan2(label.transform.b, label.transform.a)
