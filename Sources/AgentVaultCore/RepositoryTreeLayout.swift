@@ -74,28 +74,35 @@ public struct RepositoryTreeLayout: Sendable {
         var space = Occupancy()
         var pending = [(path: "", axis: Point.zero, angle: 0.0)]
         var reservedFileRows = Set<String>()
+        var fileBoundsAtOrigin: [String: [CGRect]] = [:]
 
         // Reserve each expanded child's file row when placing its folder branch.
         // Later siblings must move around that row, rather than pushing the row
         // away from the child axis after the branch has already been fixed.
         func childFileBounds(path: String, axis: Point) -> [CGRect] {
             guard expanded.contains(path) else { return [] }
-            let entries = children[path] ?? []
-            let files = entries.filter { $0.kind != .folder }.sorted(by: Self.fileOrder)
-            guard !files.isEmpty else { return [] }
-            let folderCount = entries.filter { $0.kind == .folder }.count
-            let firstY = axis.y - Double(folderCount) * rowPitch / 2
-            let joint = Point(axis.x, firstY, axis.z)
-            return files.enumerated().flatMap { i, entry -> [CGRect] in
-                let anchor = joint + camera.horizontal * (Self.pageWidth / 2 + Double(i) * Self.pageWidth)
-                let name = RepositoryProjection.fileLabel(at: anchor, width: labelWidth(entry.name),
-                                                           height: Self.fileLabelHeight, rail: camera.horizontal,
-                                                           yaw: yaw, pitch: pitch).projected(by: camera).bounds
-                let height = max(1.2, readablePages ? Self.pageWidth * 11 / 8.5 : Self.pageHeight(entry.lineCount))
-                let page = camera.face(center: anchor + Point(0, height / 2, 0), right: camera.horizontal,
-                                       width: Self.pageWidth, height: height).bounds
-                return [name.insetBy(dx: -4, dy: -4), page.insetBy(dx: -4, dy: -4)]
+            let base: [CGRect]
+            if let cached = fileBoundsAtOrigin[path] {
+                base = cached
+            } else {
+                let entries = children[path] ?? []
+                let files = entries.filter { $0.kind != .folder }.sorted(by: Self.fileOrder)
+                let folderCount = entries.filter { $0.kind == .folder }.count
+                let joint = Point(0, -Double(folderCount) * rowPitch / 2, 0)
+                base = files.enumerated().flatMap { i, entry -> [CGRect] in
+                    let anchor = joint + camera.horizontal * (Self.pageWidth / 2 + Double(i) * Self.pageWidth)
+                    let name = RepositoryProjection.fileLabel(at: anchor, width: labelWidth(entry.name),
+                                                               height: Self.fileLabelHeight, rail: camera.horizontal,
+                                                               yaw: yaw, pitch: pitch).projected(by: camera).bounds
+                    let height = max(1.2, readablePages ? Self.pageWidth * 11 / 8.5 : Self.pageHeight(entry.lineCount))
+                    let page = camera.face(center: anchor + Point(0, height / 2, 0), right: camera.horizontal,
+                                           width: Self.pageWidth, height: height).bounds
+                    return [name.insetBy(dx: -4, dy: -4), page.insetBy(dx: -4, dy: -4)]
+                }
+                fileBoundsAtOrigin[path] = base
             }
+            let projected = camera.position(axis)
+            return base.map { $0.offsetBy(dx: projected.x, dy: projected.y) }
         }
         while let directory = pending.popLast() {
             let items = children[directory.path] ?? []
