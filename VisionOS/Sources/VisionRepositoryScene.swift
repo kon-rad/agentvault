@@ -341,6 +341,8 @@ final class RepositoryRealityModel: ObservableObject {
     private var faces: [RepositoryFace3D] = []
     private var bounds = BoundingBox()
     private var viewport = SIMD2<Float>(0.48, 0.32)
+    private var immersive = false
+    private var naturalPageSize = false
     private var framing = BoundingBox()
     private var zoomFactor: Float = 1
     private(set) var angles = SIMD2<Float>.zero
@@ -384,7 +386,7 @@ final class RepositoryRealityModel: ObservableObject {
             visibleFilePaths = chunk.entries.filter { $0.kind == .file }.map(\.path)
             let name = scope.isEmpty ? title : String(scope.split(separator: "/").last ?? "")
             if visualization == "Memory Palace" {
-                let layout = RepositoryPalaceLayout(children: chunk.children, rootName: name, spacing: spacing)
+                let layout = RepositoryPalaceLayout(children: chunk.children, rootName: name, spacing: spacing, readablePages: showCode)
                 palacePanels = layout.panels
                 let result = try await VisionPalaceRenderer.build(layout: layout, previewText: previews)
                 try Task.checkCancellation()
@@ -396,7 +398,7 @@ final class RepositoryRealityModel: ObservableObject {
                 bounds = result.group.visualBounds(relativeTo: content)
                 visibleCount = chunk.entries.count
                 pages = chunk.pages
-                if geometryChanged { fit() } else { updatePose() }
+                if geometryChanged { fit(preferNaturalSize: immersive) } else { updatePose() }
                 geometryKey = key
                 if let path = focusAfterLoad { _ = focus(path); focusAfterLoad = nil }
                 loading = false
@@ -448,18 +450,26 @@ final class RepositoryRealityModel: ObservableObject {
             }
             try lines.addModel(to: group, material: UnlitMaterial(color: UIColor(white: 0.72, alpha: 1)))
             var sheets = RepositoryMeshBatch()
+            var darkSheets = RepositoryMeshBatch()
             for (surface, face) in zip(surfaces, geometry) where face.title == nil {
-                if (surface.kind == .page || surface.kind == .unavailable), let path = face.path, previews[path] != nil { continue }
+                if (surface.kind == .page || surface.kind == .unavailable), let path = face.path, previews[path] != nil { darkSheets.addQuad(face.corners); continue }
                 sheets.addQuad(face.corners)
             }
             var paper = UnlitMaterial(color: UIColor(red: 0.70, green: 0.82, blue: 0.92, alpha: 1))
             paper.blending = .transparent(opacity: .init(floatLiteral: 0.70))
             paper.faceCulling = .none
             try sheets.addModel(to: group, material: paper)
+            var dark = UnlitMaterial(color: UIColor(white: 0.06, alpha: 1))
+            dark.blending = .transparent(opacity: .init(floatLiteral: 0.86))
+            dark.faceCulling = .none
+            try darkSheets.addModel(to: group, material: dark)
             try RepositoryLabelAtlas.add(geometry.filter { $0.title != nil }, to: group)
             let codeFaces = zip(surfaces, geometry).compactMap { surface, face -> VisionPalaceFace? in
                 guard (surface.kind == .page || surface.kind == .unavailable), let path = face.path, previews[path] != nil else { return nil }
-                return VisionPalaceFace(path: path, title: nil, folder: false, width: face.width, corners: face.corners)
+                let c = face.corners
+                let fraction = min(1, simd_length(c[3] - c[0]) * Float(11.0 / 8.5) / max(0.000001, simd_length(c[1] - c[0])))
+                let cropped = [c[0], c[0] + (c[1] - c[0]) * fraction, c[3] + (c[2] - c[3]) * fraction, c[3]]
+                return VisionPalaceFace(path: path, title: nil, folder: false, width: face.width, corners: cropped)
             }
             try VisionPalaceRenderer.addCodePanels(codeFaces, previewText: previews, to: group)
             var hitMesh = RepositoryMeshBatch()
@@ -482,7 +492,7 @@ final class RepositoryRealityModel: ObservableObject {
             bounds = group.visualBounds(relativeTo: content)
             visibleCount = chunk.entries.count
             pages = chunk.pages
-            if geometryChanged { fit() } else { updatePose() }
+            if geometryChanged { fit(preferNaturalSize: immersive) } else { updatePose() }
             geometryKey = key
             if let path = focusAfterLoad { _ = focus(path); focusAfterLoad = nil }
             loading = false
@@ -545,13 +555,16 @@ final class RepositoryRealityModel: ObservableObject {
         index[RepositoryDirectoryPage.parent(of: path)]?.firstIndex { $0.path == path }.map { $0 / RepositoryDirectoryPage.limit }
     }
 
-    func setViewport(_ size: SIMD2<Float>) {
-        guard size.x > 0.02, size.y > 0.02, size != viewport else { return }
+    func setViewport(_ size: SIMD2<Float>, immersive: Bool = false) {
+        guard size.x > 0.02, size.y > 0.02, size != viewport || immersive != self.immersive else { return }
+        if immersive != self.immersive { naturalPageSize = immersive }
+        self.immersive = immersive
         viewport = size
         updatePose()
     }
 
-    func fit() {
+    func fit(preferNaturalSize: Bool = false) {
+        naturalPageSize = preferNaturalSize
         framing = bounds
         angles = .zero
         zoomFactor = 1
@@ -570,7 +583,9 @@ final class RepositoryRealityModel: ObservableObject {
 
     private func updatePose() {
         let size = framing.extents
-        let scale = min(viewport.x / max(0.001, size.x), viewport.y / max(0.001, size.y)) * 0.83 * zoomFactor
+        let fitScale = min(viewport.x / max(0.001, size.x), viewport.y / max(0.001, size.y)) * 0.83
+        let target = Float(RepositoryPageMetrics.immersiveWidthMeters / (RepositoryPageMetrics.width * 0.001))
+        let scale = (immersive && naturalPageSize ? max(fitScale, target) : fitScale) * zoomFactor
         let yaw = simd_quatf(angle: angles.x, axis: [0, 1, 0])
         let pitch = simd_quatf(angle: angles.y, axis: [1, 0, 0])
         placement.orientation = pitch * yaw

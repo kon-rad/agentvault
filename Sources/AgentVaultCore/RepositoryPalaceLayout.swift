@@ -1,10 +1,10 @@
 import Foundation
 import simd
 
-/// Memory-palace layout of an indexed repository. Each folder is a room of constant height.
+/// Memory-palace layout of an indexed repository. Each folder is a room.
 /// Depth runs along +x: every room at one depth shares a column, and a room's children sit
 /// in the next column, spread along z around the parent so no two subtrees overlap.
-/// A room's files hang from its ceiling as a grid of letter-proportioned pages.
+/// A room's files hang from its ceiling as a grid of line-count-proportioned pages.
 /// Long files are navigated as multiple pages. Y is up. Units are scene units, not points.
 public struct RepositoryPalaceLayout: Sendable {
     public typealias Point = SIMD3<Double>
@@ -40,21 +40,20 @@ public struct RepositoryPalaceLayout: Sendable {
     public private(set) var panels: [Panel] = []
     public private(set) var links: [Link] = []
 
-    public static let roomHeight = 22.0
-    public static let panelWidth = 5.0
-    public static let cellPitch = 7.5
+    public static let panelWidth = RepositoryPageMetrics.width
+    public static let roomHeight = RepositoryPageMetrics.standardHeight + 6
+    public static let cellPitch = panelWidth + 6
     public static let codeLineHeight = (panelWidth * 11 / 8.5) / Double(RepositoryCodePages.rows)
     public static let baseGap = 10.0
-    static let minimumRoom = 16.0
+    static let minimumRoom = panelWidth + 6
     static let margin = 3.0
-    static let ceilingInset = 1.0
+    static let ceilingInset = 3.0
 
-    /// Code pages keep the same familiar paper proportions regardless of file length.
-    public static func panelHeight(_ lines: Int?) -> Double {
-        panelWidth * 11 / 8.5
+    public static func panelHeight(_ lines: Int?, readableCode: Bool = false) -> Double {
+        RepositoryPageMetrics.height(lineCount: lines, readableCode: readableCode)
     }
 
-    public init(children: [String: [RepositoryEntry]], rootName: String, spacing: Double = 1) {
+    public init(children: [String: [RepositoryEntry]], rootName: String, spacing: Double = 1, readablePages: Bool = false) {
         let gap = Self.baseGap * min(6, max(0.5, spacing))
         struct Node {
             var path: String, name: String, depth: Int
@@ -76,8 +75,9 @@ public struct RepositoryPalaceLayout: Sendable {
             let folders = items.filter { $0.kind == .folder }.sorted(by: RepositoryTreeLayout.fileOrder)
             let columns = max(1, Int(Double(files.count).squareRoot().rounded(.up)))
             let rows = max(1, Int((Double(files.count) / Double(columns)).rounded(.up)))
+            let tallest = files.map { Self.panelHeight($0.lineCount, readableCode: readablePages) }.max() ?? 0
             let size = Point(max(Self.minimumRoom, Double(rows) * Self.cellPitch + 2 * Self.margin),
-                             Self.roomHeight,
+                             max(Self.roomHeight, tallest + 2 * Self.margin),
                              max(Self.minimumRoom, Double(columns) * Self.cellPitch + 2 * Self.margin))
             index[path] = nodes.count
             nodes.append(Node(path: path, name: name, depth: depth, files: files,
@@ -127,16 +127,16 @@ public struct RepositoryPalaceLayout: Sendable {
                 let row = i / columns, column = i % columns
                 let x = floor.x - Double(rows - 1) * Self.cellPitch / 2 + Double(row) * Self.cellPitch
                 let z = floor.z - Double(columns - 1) * Self.cellPitch / 2 + Double(column) * Self.cellPitch
-                let height = Self.panelHeight(file.lineCount)
-                let top = Self.roomHeight - Self.ceilingInset
+                let height = Self.panelHeight(file.lineCount, readableCode: readablePages)
+                let top = node.size.y - Self.ceilingInset
                 panels.append(Panel(entry: file, center: Point(x, top - height / 2, z),
                                     width: Self.panelWidth, height: height))
             }
             for child in node.folders.compactMap({ index[$0] }) {
                 let c = nodes[child]
                 links.append(Link(parent: node.path, child: c.path,
-                                  start: Point(floor.x + node.size.x / 2, Self.roomHeight / 2, floor.z),
-                                  end: Point(columnX[c.depth] - c.size.x / 2, Self.roomHeight / 2, c.z)))
+                                  start: Point(floor.x + node.size.x / 2, node.size.y / 2, floor.z),
+                                  end: Point(columnX[c.depth] - c.size.x / 2, c.size.y / 2, c.z)))
             }
         }
     }

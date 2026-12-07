@@ -94,8 +94,9 @@ final class PalaceCoordinator: NSObject {
     }
     private enum CodeState { case loading, ready(String), failed }
 
-    private static let nameRange = 90.0, codeRange = 55.0
-    private static let pixelsPerUnit = 128.0
+    private static let nameRange = 90.0 * RepositoryPageMetrics.width / 5.0
+    private static let codeRange = 55.0 * RepositoryPageMetrics.width / 5.0
+    private static let pixelsPerUnit = 640.0 / RepositoryPageMetrics.width
 
     private weak var view: SCNView?
     private let scene = SCNScene()
@@ -160,17 +161,16 @@ final class PalaceCoordinator: NSObject {
         let switched = self.snapshot?.sourceID != snapshot.sourceID
         let newSnapshot = switched || self.snapshot?.indexedAt != snapshot.indexedAt || self.snapshot?.revision != snapshot.revision
         if newSnapshot { code.removeAll() }
-        if newSnapshot || self.rootName != rootName || self.spacing != spacing {
+        let modeChanged = self.showCode != showCode
+        self.showCode = showCode
+        if newSnapshot || self.rootName != rootName || self.spacing != spacing || modeChanged {
             self.snapshot = snapshot
             self.rootName = rootName
             self.spacing = spacing
             rebuild()
-            if switched || !didFit { fit() }
+            if switched || !didFit { fit(preferPageSize: true) }
         }
-        if self.showCode != showCode {
-            self.showCode = showCode
-            for state in panels.values where state.face == .code || showCode { state.face = .plain }
-        }
+
         if self.fitToken != fitToken { self.fitToken = fitToken; fit() }
         if self.selected != selected {
             self.selected = selected
@@ -179,7 +179,7 @@ final class PalaceCoordinator: NSObject {
             if let selected, selected != clickedPath { focus(selected) }
             clickedPath = nil
         }
-        if self.selectedCode != selectedCode || newSnapshot {
+        if self.selectedCode != selectedCode || newSnapshot || modeChanged {
             self.selectedCode = selectedCode
             if showCode, let selected, let selectedCode, let state = panels[selected] { apply(code: selectedCode, to: state) }
         }
@@ -197,7 +197,7 @@ final class PalaceCoordinator: NSObject {
         labels.removeAll(keepingCapacity: true)
         highlight.removeFromParentNode()
         let layout = RepositoryPalaceLayout(children: Dictionary(grouping: snapshot.entries, by: \.parentPath),
-                                            rootName: rootName, spacing: spacing)
+                                            rootName: rootName, spacing: spacing, readablePages: showCode)
         bounds = layout.bounds
 
         var floorEdges = [(SCNVector3, SCNVector3)]()
@@ -260,14 +260,18 @@ final class PalaceCoordinator: NSObject {
         updateHighlight()
     }
 
-    private func fit() {
+    private func fit(preferPageSize: Bool = false) {
         guard let view, bounds.max != bounds.min else { return }
         didFit = true
         let low = bounds.min, high = bounds.max
-        let center = (low + high) / 2
+        var center = (low + high) / 2
         let span = max(high.x - low.x, high.z - low.z, high.y - low.y)
         // Look down the length of the tree from above and slightly in front.
-        let distance = span * 0.75 + 30
+        var distance = span * 0.75 + 30
+        if preferPageSize, distance > RepositoryPageMetrics.width * 5, let root = rooms[""] {
+            distance = RepositoryPageMetrics.width * 5
+            center = root.center + SIMD3(0, root.size.y / 2, 0)
+        }
         cameraNode.position = vector(center + .init(-distance * 0.15, distance * 0.95, distance * 0.7))
         cameraNode.look(at: vector(center))
         view.pointOfView = cameraNode
@@ -331,7 +335,7 @@ final class PalaceCoordinator: NSObject {
         for label in labels {
             let p = label.worldPosition
             let d = Double(hypot(hypot(p.x - eye.x, p.y - eye.y), p.z - eye.z))
-            let scale = min(14, max(1, d / 45))
+            let scale = min(14, max(1, d / (45 * RepositoryPageMetrics.width / 5)))
             label.scale = SCNVector3(scale, scale, 1)
         }
         var wantCode = [(distance: Double, state: PanelState)]()

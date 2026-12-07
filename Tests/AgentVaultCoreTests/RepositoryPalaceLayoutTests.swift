@@ -58,7 +58,7 @@ final class RepositoryPalaceLayoutTests: XCTestCase {
         let core = layout.panels.filter { $0.entry.parentPath == "Sources/Core" }
         XCTAssertEqual(core.map(\.entry.name), (0..<12).map { "File\($0).swift" }.sorted { $0.lowercased() < $1.lowercased() })
         for count: Int? in [nil, 10, 60, 600, 1_000_000] {
-            XCTAssertEqual(RepositoryPalaceLayout.panelHeight(count) / RepositoryPalaceLayout.panelWidth, 11 / 8.5, accuracy: 1e-9)
+            XCTAssertEqual(RepositoryPalaceLayout.panelHeight(count), RepositoryPageMetrics.height(lineCount: count), accuracy: 1e-9)
         }
     }
 

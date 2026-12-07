@@ -32,7 +32,7 @@ final class RepositoryTreeLayoutTests: XCTestCase {
             for parent in ["", "src", "src/nested"] {
                 let rail = try XCTUnwrap(layout.lines.first { $0.fileRailFor == parent })
                 let file = try XCTUnwrap(layout.plates.first { $0.entry.kind == .file && $0.entry.parentPath == parent })
-                XCTAssertLessThan(simd_distance(file.center, rail.start), 25, "File row should start near \(parent)'s axis at \(spacing)x")
+                XCTAssertEqual(simd_distance(file.center, rail.start) - RepositoryTreeLayout.pageWidth / 2, RepositoryPageMetrics.axisGap, accuracy: 1e-7)
                 let childFolders = layout.plates.filter { $0.entry.kind == .folder && $0.entry.parentPath == parent }
                 XCTAssertTrue(childFolders.allSatisfy { $0.center.y > rail.start.y }, "Files should precede child branches")
             }
@@ -49,7 +49,7 @@ final class RepositoryTreeLayoutTests: XCTestCase {
                                                   yaw: yaw, pitch: pitch, labelWidth: { 18 + 8 * Double($0.count) })
                 let rail = try XCTUnwrap(layout.lines.first { $0.fileRailFor == "" })
                 let first = try XCTUnwrap(layout.plates.first)
-                XCTAssertLessThan(simd_distance(first.center, rail.start), 25)
+                XCTAssertEqual(simd_distance(first.center, rail.start) - RepositoryTreeLayout.pageWidth / 2, RepositoryPageMetrics.axisGap, accuracy: 1e-7)
                 let camera = RepositoryProjection(yaw: yaw, pitch: pitch)
                 let root = camera.face(center: Point(0, -RepositoryTreeLayout.labelHeight / 2, 0),
                                        right: camera.horizontal, width: width, height: RepositoryTreeLayout.labelHeight)
@@ -73,7 +73,7 @@ final class RepositoryTreeLayoutTests: XCTestCase {
         for folder in ["alpha", "beta", "gamma"] {
             let rail = try XCTUnwrap(layout.lines.first { $0.fileRailFor == folder })
             let first = try XCTUnwrap(layout.plates.first { $0.entry.parentPath == folder })
-            XCTAssertLessThan(simd_distance(first.center, rail.start), 25, "\(folder) file row is too far away")
+            XCTAssertEqual(simd_distance(first.center, rail.start) - RepositoryTreeLayout.pageWidth / 2, RepositoryPageMetrics.axisGap, accuracy: 1e-7)
         }
     }
 
@@ -89,7 +89,7 @@ final class RepositoryTreeLayoutTests: XCTestCase {
             let folder = "folder-\(i)"
             let rail = try XCTUnwrap(layout.lines.first { $0.fileRailFor == folder })
             let first = try XCTUnwrap(layout.plates.first { $0.entry.parentPath == folder })
-            XCTAssertLessThan(simd_distance(first.center, rail.start), 25)
+            XCTAssertEqual(simd_distance(first.center, rail.start) - RepositoryTreeLayout.pageWidth / 2, RepositoryPageMetrics.axisGap, accuracy: 1e-7)
         }
     }
 
@@ -101,6 +101,9 @@ final class RepositoryTreeLayoutTests: XCTestCase {
         XCTAssertEqual(surfaces.first?.kind, .root)
         XCTAssertEqual(surfaces.first?.title, "Demo")
         XCTAssertEqual(surfaces.first { $0.kind == .folderName }?.title, "▾ Sources")
+        let folder = try XCTUnwrap(surfaces.first { $0.kind == .folderName }?.geometry)
+        let rail = try XCTUnwrap(result.lines.first { $0.fileRailFor == "Sources" })
+        XCTAssertEqual(simd_distance(folder.center, rail.start) - folder.width / 2, RepositoryPageMetrics.axisGap, accuracy: 1e-7)
         XCTAssertEqual(surfaces.first { $0.kind == .unavailable }?.path, "image.png")
         let name = try XCTUnwrap(surfaces.first { $0.kind == .fileName && $0.title == "Main.swift" }?.geometry)
         let page = try XCTUnwrap(surfaces.first { $0.kind == .page && $0.path == "Sources/Main.swift" }?.geometry)
@@ -212,7 +215,7 @@ final class RepositoryTreeLayoutTests: XCTestCase {
         let result = tree(entries)
         let rail = try XCTUnwrap(result.lines.first { $0.fileRailFor == "" })
         let first = try XCTUnwrap(result.plates.first)
-        XCTAssertLessThan(simd_distance(first.center, rail.start), 25, "Long names should not move the row far from its parent")
+        XCTAssertEqual(simd_distance(first.center, rail.start) - RepositoryTreeLayout.pageWidth / 2, RepositoryPageMetrics.axisGap, accuracy: 1e-7)
         let right = RepositoryProjection(yaw: 0.34, pitch: 0.45).horizontal
         let xs = result.plates.map { simd_dot($0.center, right) }.sorted()
         XCTAssertEqual(xs.count, entries.count)

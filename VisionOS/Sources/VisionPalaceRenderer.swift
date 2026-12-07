@@ -51,6 +51,7 @@ enum VisionPalaceRenderer {
         var floors = PalaceMesh()
         var edges = PalaceMesh()
         var panels = PalaceMesh()
+        var codeBackground = PalaceMesh()
         var pickFaces = [VisionPalaceFace]()
         var labelFaces = [VisionPalaceFace]()
         var codeFaces = [(VisionPalaceFace, String)]()
@@ -92,9 +93,12 @@ enum VisionPalaceRenderer {
                              center: panel.center + [0, (panel.height - labelHeight) / 2, 0.015],
                              width: panel.width, height: labelHeight)
             if let code = previewText[panel.entry.path], codeFaces.count < 16 {
+                codeBackground.quad(sheet.corners)
+                codeBackground.quad(Array(sheet.corners.reversed()))
+                let displayHeight = min(panel.height, RepositoryPageMetrics.standardHeight)
                 let display = face(path: nil, title: nil, folder: false,
-                                   center: panel.center + [0, 0, 0.03],
-                                   width: panel.width, height: panel.height)
+                                   center: panel.center + [0, (panel.height - displayHeight) / 2, 0.03],
+                                   width: panel.width, height: displayHeight)
                 codeFaces.append((display, code))
             } else {
                 labelFaces.append(label)
@@ -103,6 +107,10 @@ enum VisionPalaceRenderer {
         try floors.add(to: group, color: UIColor(red: 0.15, green: 0.19, blue: 0.24, alpha: 1))
         try edges.add(to: group, color: UIColor(red: 0.68, green: 0.58, blue: 0.42, alpha: 1))
         try panels.add(to: group, color: UIColor(red: 0.70, green: 0.82, blue: 0.92, alpha: 1))
+        var dark = UnlitMaterial(color: UIColor(white: 0.06, alpha: 1))
+        dark.blending = .transparent(opacity: .init(floatLiteral: 0.86))
+        dark.faceCulling = .none
+        try codeBackground.add(to: group, material: dark)
         try PalaceLabels.add(labelFaces, to: group)
         try PalaceCodePanels.add(codeFaces, to: group)
         var hits = PalaceMesh()
